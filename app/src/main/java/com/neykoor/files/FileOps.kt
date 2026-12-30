@@ -1,0 +1,234 @@
+package com.neykoor.files
+
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.file.Files
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+class CancelledException : IOException("Operación cancelada")
+
+enum class Kind { FOLDER, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER }
+
+enum class Sort(val label: String) { NAME("Nombre"), DATE("Fecha"), SIZE("Tamaño"), TYPE("Tipo") }
+
+object FileOps {
+
+    private val images = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic")
+    private val videos = setOf("mp4", "mkv", "webm", "avi", "mov", "3gp")
+    private val audios = setOf("mp3", "m4a", "ogg", "opus", "wav", "flac", "aac", "amr")
+    private val documents = setOf(
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "json", "xml",
+        "csv", "html", "js", "ts", "kt", "java", "py", "sh", "log", "epub"
+    )
+    private val archives = setOf("zip", "rar", "7z", "tar", "gz", "xz", "jar")
+
+    fun kindOf(file: File): Kind = if (file.isDirectory) Kind.FOLDER else kindOfName(file.name)
+
+    fun kindOfName(name: String): Kind {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (ext) {
+            in images -> Kind.IMAGE
+            in videos -> Kind.VIDEO
+            in audios -> Kind.AUDIO
+            in documents -> Kind.DOCUMENT
+            "apk" -> Kind.APK
+            in archives -> Kind.ARCHIVE
+            else -> Kind.OTHER
+        }
+    }
+
+    fun readableSize(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        val units = arrayOf("KB", "MB", "GB", "TB")
+        var value = bytes / 1024.0
+        var index = 0
+        while (value >= 1024 && index < units.lastIndex) {
+            value /= 1024
+            index++
+        }
+        return String.format(Locale.US, "%.1f %s", value, units[index])
+    }
+
+    fun list(dir: File, sort: Sort, showHidden: Boolean): List<File>? {
+        val children = dir.listFiles() ?: return null
+        val order: Comparator<File> = when (sort) {
+            Sort.NAME -> compareBy { it.name.lowercase(Locale.ROOT) }
+            Sort.DATE -> compareByDescending { it.lastModified() }
+            Sort.SIZE -> compareByDescending { if (it.isFile) it.length() else 0L }
+            Sort.TYPE -> compareBy<File> { it.extension.lowercase(Locale.ROOT) }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+        }
+        return children
+            .filter { showHidden || !it.name.startsWith(".") }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.then(order))
+    }
+
+    fun walk(root: File, cancelled: () -> Boolean, limit: Int, match: (File) -> Boolean): List<File> {
+        val found = ArrayList<File>()
+        val pending = ArrayDeque<File>()
+        pending.add(root)
+        while (pending.isNotEmpty() && found.size < limit && !cancelled()) {
+            val children = pending.removeFirst().listFiles() ?: continue
+            for (child in children) {
+                if (child.name.startsWith(".") || isLink(child)) continue
+                if (child.isDirectory) pending.add(child)
+                if (found.size < limit && match(child)) found.add(child)
+            }
+        }
+        return found
+    }
+
+    fun sizeOf(file: File): Long = when {
+        isLink(file) -> 0L
+        file.isDirectory -> file.listFiles()?.sumOf { sizeOf(it) } ?: 0L
+        else -> file.length()
+    }
+
+    fun isLink(file: File): Boolean = Files.isSymbolicLink(file.toPath())
+
+    fun isValidName(name: String): Boolean =
+        name.isNotBlank() && name != "." && name != ".." && !name.contains('/') && !name.contains('\u0000')
+
+    fun unique(dir: File, name: String): File {
+        var candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val hasExtension = dot > 0 && !File(dir, name).isDirectory
+        val base = if (hasExtension) name.substring(0, dot) else name
+        val ext = if (hasExtension) name.substring(dot) else ""
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$base ($index)$ext")
+            index++
+        }
+        return candidate
+    }
+
+    fun isInside(child: File, parent: File): Boolean {
+        val parentPath = parent.canonicalFile.toPath()
+        return child.canonicalFile.toPath().startsWith(parentPath)
+    }
+
+    fun delete(file: File, cancelled: () -> Boolean = { false }) {
+        if (cancelled()) throw CancelledException()
+        if (file.isDirectory && !isLink(file)) {
+            val children = file.listFiles() ?: throw IOException("Sin acceso a ${file.name}")
+            children.forEach { delete(it, cancelled) }
+        }
+        if (!file.delete()) throw IOException("No se pudo eliminar ${file.name}")
+    }
+
+    fun copy(source: File, targetDir: File, cancelled: () -> Boolean = { false }): File {
+        if (source.isDirectory && isInside(targetDir, source)) {
+            throw IOException("No puedes copiar una carpeta dentro de sí misma")
+        }
+        val target = unique(targetDir, source.name)
+        try {
+            copyTree(source, target, cancelled)
+        } catch (error: Exception) {
+            if (target.exists()) runCatching { delete(target) }
+            throw error
+        }
+        return target
+    }
+
+    fun move(source: File, targetDir: File, cancelled: () -> Boolean = { false }): File {
+        if (source.parentFile?.canonicalFile == targetDir.canonicalFile) return source
+        if (source.isDirectory && isInside(targetDir, source)) {
+            throw IOException("No puedes mover una carpeta dentro de sí misma")
+        }
+        val target = unique(targetDir, source.name)
+        if (source.renameTo(target)) return target
+        val copied = copy(source, targetDir, cancelled)
+        delete(source)
+        return copied
+    }
+
+    private fun copyTree(source: File, target: File, cancelled: () -> Boolean) {
+        if (cancelled()) throw CancelledException()
+        if (isLink(source)) return
+        if (source.isDirectory) {
+            if (!target.mkdir()) throw IOException("No se pudo crear ${target.name}")
+            val children = source.listFiles() ?: throw IOException("Sin acceso a ${source.name}")
+            children.forEach { copyTree(it, File(target, it.name), cancelled) }
+        } else {
+            source.inputStream().use { input ->
+                target.outputStream().use { output -> pump(input, output, cancelled) }
+            }
+            target.setLastModified(source.lastModified())
+        }
+    }
+
+    private fun pump(input: InputStream, output: OutputStream, cancelled: () -> Boolean) {
+        val buffer = ByteArray(128 * 1024)
+        while (true) {
+            if (cancelled()) throw CancelledException()
+            val read = input.read(buffer)
+            if (read < 0) return
+            output.write(buffer, 0, read)
+        }
+    }
+
+    fun zip(sources: List<File>, target: File, cancelled: () -> Boolean = { false }) {
+        try {
+            ZipOutputStream(target.outputStream().buffered()).use { output ->
+                sources.forEach { addEntry(output, it, it.name, target, cancelled) }
+            }
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+    }
+
+    private fun addEntry(
+        output: ZipOutputStream,
+        file: File,
+        path: String,
+        target: File,
+        cancelled: () -> Boolean
+    ) {
+        if (cancelled()) throw CancelledException()
+        if (isLink(file) || file.canonicalFile == target.canonicalFile) return
+        if (file.isDirectory) {
+            output.putNextEntry(ZipEntry("$path/"))
+            output.closeEntry()
+            val children = file.listFiles() ?: throw IOException("Sin acceso a ${file.name}")
+            children.forEach { addEntry(output, it, "$path/${it.name}", target, cancelled) }
+        } else {
+            output.putNextEntry(ZipEntry(path))
+            file.inputStream().use { pump(it, output, cancelled) }
+            output.closeEntry()
+        }
+    }
+
+    fun unzip(archive: File, targetDir: File, cancelled: () -> Boolean = { false }): File {
+        val root = unique(targetDir, archive.nameWithoutExtension.ifBlank { "extraido" })
+        if (!root.mkdir()) throw IOException("No se pudo crear ${root.name}")
+        try {
+            ZipFile(archive).use { zip ->
+                for (entry in zip.entries()) {
+                    if (cancelled()) throw CancelledException()
+                    val output = File(root, entry.name)
+                    if (!isInside(output, root)) throw IOException("El ZIP contiene rutas no seguras")
+                    if (entry.isDirectory) {
+                        output.mkdirs()
+                    } else {
+                        output.parentFile?.mkdirs()
+                        zip.getInputStream(entry).use { input ->
+                            output.outputStream().use { pump(input, it, cancelled) }
+                        }
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            runCatching { delete(root) }
+            throw error
+        }
+        return root
+    }
+}

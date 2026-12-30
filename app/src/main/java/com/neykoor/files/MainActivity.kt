@@ -1,0 +1,857 @@
+package com.neykoor.files
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
+import android.os.storage.StorageManager
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
+import android.view.WindowInsets
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MainActivity : Activity() {
+
+    private enum class Screen { HOME, FOLDER, RESULTS }
+
+    private class Volume(val name: String, val root: File, val removable: Boolean)
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val scanner = Executors.newSingleThreadExecutor()
+    private lateinit var root: FrameLayout
+    private lateinit var adapter: FilesAdapter
+    private val prefs by lazy { getSharedPreferences("files", Context.MODE_PRIVATE) }
+
+    private var screen = Screen.HOME
+    private var folder: File? = null
+    private var volumeRoot: File? = null
+    private var resultsTitle = ""
+    private var resultsQuery: ((File) -> Boolean)? = null
+    private var resultsRoot: File? = null
+    private var resultsRecent = false
+    private var scanFlag = AtomicBoolean(false)
+
+    private var clipboard: List<File> = emptyList()
+    private var cutting = false
+
+    private var list: ListView? = null
+    private var titleView: TextView? = null
+    private var emptyView: TextView? = null
+    private var bottomBar: LinearLayout? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        adapter = FilesAdapter(this)
+        root = FrameLayout(this)
+        root.setBackgroundColor(getColor(R.color.bg))
+        applyInsets(root)
+        setContentView(root)
+        savedInstanceState?.getString("folder")?.let { path ->
+            folder = File(path)
+            volumeRoot = volumes().map { it.root }.firstOrNull { path.startsWith(it.path) }
+            screen = Screen.FOLDER
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (screen == Screen.FOLDER) outState.putString("folder", folder?.path)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        render()
+    }
+
+    override fun onDestroy() {
+        scanFlag.set(true)
+        scanner.shutdownNow()
+        worker.shutdown()
+        adapter.close()
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyInsets(view: View) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            view.setOnApplyWindowInsetsListener { target, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                target.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        } else {
+            view.fitsSystemWindows = true
+        }
+    }
+
+    private fun hasAccess(): Boolean = if (Build.VERSION.SDK_INT >= 30) {
+        Environment.isExternalStorageManager()
+    } else {
+        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val specific = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            runCatching { startActivity(specific) }.onFailure {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ),
+                1
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        render()
+    }
+
+    private fun volumes(): List<Volume> {
+        val primary = Environment.getExternalStorageDirectory()
+        val result = arrayListOf(Volume("Almacenamiento interno", primary, false))
+        val manager = getSystemService(Context.STORAGE_SERVICE) as StorageManager
+        for (volume in manager.storageVolumes) {
+            if (volume.isPrimary || volume.state != Environment.MEDIA_MOUNTED) continue
+            val directory = if (Build.VERSION.SDK_INT >= 30) {
+                volume.directory
+            } else {
+                volume.uuid?.let { File("/storage/$it") }
+            }
+            if (directory != null) {
+                result.add(Volume(volume.getDescription(this), directory, true))
+            }
+        }
+        return result
+    }
+
+    private fun render() {
+        scanFlag.set(true)
+        root.removeAllViews()
+        list = null
+        titleView = null
+        emptyView = null
+        bottomBar = null
+        when {
+            !hasAccess() -> renderPermission()
+            screen == Screen.HOME -> renderHome()
+            else -> renderList()
+        }
+    }
+
+    private fun renderPermission() {
+        val box = column()
+        box.gravity = 17
+        box.setPadding(dp(32), dp(32), dp(32), dp(32))
+        box.addView(badge(R.drawable.ic_folder, getColor(R.color.accent), 96))
+        val title = label("Acceso a tus archivos", 22f, R.color.text, true)
+        title.setPadding(0, dp(24), 0, dp(8))
+        box.addView(title)
+        val text = label("Neykoor Files necesita permiso para ver y organizar tus archivos.", 14f, R.color.muted)
+        text.maxLines = 4
+        text.gravity = 17
+        box.addView(text)
+        val button = label("Conceder permiso", 15f, R.color.card, true)
+        button.background = pressable(getColor(R.color.accent), 26)
+        button.setPadding(dp(28), dp(14), dp(28), dp(14))
+        button.setOnClickListener { requestAccess() }
+        val spacing = params(WRAP, WRAP)
+        spacing.topMargin = dp(24)
+        box.addView(button, spacing)
+        root.addView(box, FrameLayout.LayoutParams(MATCH, MATCH))
+    }
+
+    private fun renderHome() {
+        adapter.selected.clear()
+        val content = column()
+        content.setPadding(dp(16), dp(12), dp(16), dp(24))
+
+        val header = row()
+        val titles = column()
+        titles.addView(label("Neykoor Files", 26f, R.color.text, true))
+        titles.addView(label("Todo en su sitio", 13f, R.color.muted))
+        header.addView(titles, params(0, WRAP, 1f))
+        header.addView(iconButton(R.drawable.ic_search, "Buscar") { askSearch(Environment.getExternalStorageDirectory()) })
+        header.addView(iconButton(R.drawable.ic_more, "Más") { homeMenu(it) })
+        content.addView(header)
+
+        volumes().forEach { content.addView(volumeCard(it), spaced(14)) }
+
+        content.addView(sectionTitle("Categorías"), spaced(22))
+        val categories = listOf(
+            Triple("Imágenes", Kind.IMAGE, R.drawable.ic_image),
+            Triple("Videos", Kind.VIDEO, R.drawable.ic_video),
+            Triple("Audio", Kind.AUDIO, R.drawable.ic_audio),
+            Triple("Documentos", Kind.DOCUMENT, R.drawable.ic_doc),
+            Triple("APK", Kind.APK, R.drawable.ic_apk),
+            Triple("Comprimidos", Kind.ARCHIVE, R.drawable.ic_zip)
+        )
+        val tiles = categories.map { (name, kind, icon) ->
+            tile(name, icon, kind.tint()) {
+                showResults(name, Environment.getExternalStorageDirectory(), false) {
+                    it.isFile && FileOps.kindOfName(it.name) == kind
+                }
+            }
+        } + listOf(
+            tile("Descargas", R.drawable.ic_download, 0xFF0EA5E9.toInt()) {
+                openFolder(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    Environment.getExternalStorageDirectory()
+                )
+            },
+            tile("Recientes", R.drawable.ic_recent, 0xFFEF4444.toInt()) {
+                val since = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+                showResults("Recientes", Environment.getExternalStorageDirectory(), true) {
+                    it.isFile && it.lastModified() >= since
+                }
+            }
+        )
+        tiles.chunked(4).forEach { group ->
+            val line = row()
+            group.forEach { line.addView(it, params(0, WRAP, 1f)) }
+            content.addView(line, spaced(8))
+        }
+
+        val favorites = favorites()
+        if (favorites.isNotEmpty()) {
+            content.addView(sectionTitle("Favoritos"), spaced(22))
+            favorites.forEach { favorite ->
+                val line = row()
+                line.background = pressable(getColor(R.color.card), 18)
+                line.setPadding(dp(12), dp(10), dp(12), dp(10))
+                line.addView(badge(R.drawable.ic_star, Kind.FOLDER.tint(), 40))
+                val name = label(favorite.name, 15f, R.color.text, true)
+                name.setPadding(dp(14), 0, 0, 0)
+                line.addView(name, params(0, WRAP, 1f))
+                line.setOnClickListener {
+                    val base = volumes().map { it.root }.firstOrNull { favorite.path.startsWith(it.path) }
+                    openFolder(favorite, base ?: Environment.getExternalStorageDirectory())
+                }
+                content.addView(line, spaced(8))
+            }
+        }
+
+        val scroll = ScrollView(this)
+        scroll.addView(content)
+        val page = column()
+        page.addView(scroll, params(MATCH, 0, 1f))
+        if (clipboard.isNotEmpty()) {
+            val hint = label("${clipboard.size} en el portapapeles · abre una carpeta para pegar", 13f, R.color.muted)
+            hint.setPadding(dp(16), dp(10), dp(16), dp(10))
+            page.addView(hint)
+        }
+        root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
+    }
+
+    private fun spaced(top: Int): LinearLayout.LayoutParams {
+        val layout = params(MATCH, WRAP)
+        layout.topMargin = dp(top)
+        return layout
+    }
+
+    private fun sectionTitle(text: String): TextView = label(text, 16f, R.color.text, true)
+
+    private fun volumeCard(volume: Volume): View {
+        val card = column()
+        card.background = pressable(getColor(R.color.card), 22)
+        card.setPadding(dp(16), dp(16), dp(16), dp(16))
+        val stats = runCatching { StatFs(volume.root.path) }.getOrNull()
+        val total = stats?.totalBytes ?: 0L
+        val used = total - (stats?.availableBytes ?: 0L)
+        val percent = if (total > 0) (used * 100 / total).toInt() else 0
+
+        val top = row()
+        val icon = if (volume.removable) R.drawable.ic_sd else R.drawable.ic_phone
+        top.addView(badge(icon, getColor(R.color.accent), 48))
+        val texts = column()
+        texts.setPadding(dp(14), 0, 0, 0)
+        texts.addView(label(volume.name, 15f, R.color.text, true))
+        texts.addView(
+            label("${FileOps.readableSize(used)} de ${FileOps.readableSize(total)}", 12f, R.color.muted)
+        )
+        top.addView(texts, params(0, WRAP, 1f))
+        top.addView(label("$percent%", 18f, R.color.accent, true))
+        card.addView(top)
+
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.max = 100
+        bar.progress = percent
+        bar.progressTintList = ColorStateList.valueOf(getColor(R.color.accent))
+        bar.progressBackgroundTintList = ColorStateList.valueOf(getColor(R.color.track))
+        val layout = params(MATCH, dp(8))
+        layout.topMargin = dp(14)
+        card.addView(bar, layout)
+        card.setOnClickListener { openFolder(volume.root, volume.root) }
+        return card
+    }
+
+    private fun tile(name: String, icon: Int, tint: Int, action: () -> Unit): View {
+        val box = column()
+        box.gravity = 1
+        box.background = pressable(0, 18)
+        box.setPadding(dp(2), dp(10), dp(2), dp(10))
+        box.addView(badge(icon, tint, 56))
+        val text = label(name, 12f, R.color.text)
+        text.setPadding(0, dp(6), 0, 0)
+        box.addView(text)
+        box.setOnClickListener { action() }
+        return box
+    }
+
+    private fun favorites(): List<File> =
+        prefs.getStringSet("favorites", emptySet()).orEmpty().map { File(it) }
+            .filter { it.isDirectory }
+            .sortedBy { it.name.lowercase() }
+
+    private fun toggleFavorite(target: File) {
+        val values = HashSet(prefs.getStringSet("favorites", emptySet()).orEmpty())
+        val added = values.add(target.path)
+        if (!added) values.remove(target.path)
+        prefs.edit().putStringSet("favorites", values).apply()
+        toast(if (added) "Añadido a favoritos" else "Quitado de favoritos")
+    }
+
+    private fun openFolder(target: File, base: File) {
+        adapter.selected.clear()
+        folder = target
+        volumeRoot = base
+        screen = Screen.FOLDER
+        render()
+    }
+
+    private fun showResults(title: String, base: File, recent: Boolean, query: (File) -> Boolean) {
+        adapter.selected.clear()
+        resultsTitle = title
+        resultsRoot = base
+        resultsRecent = recent
+        resultsQuery = query
+        screen = Screen.RESULTS
+        render()
+    }
+
+    private fun renderList() {
+        val page = column()
+
+        val toolbar = row()
+        toolbar.setPadding(dp(6), dp(8), dp(6), dp(4))
+        toolbar.addView(iconButton(R.drawable.ic_back, "Atrás") { goBack() })
+        val title = label("", 19f, R.color.text, true)
+        title.setPadding(dp(8), 0, dp(8), 0)
+        titleView = title
+        toolbar.addView(title, params(0, WRAP, 1f))
+        val current = folder
+        if (screen == Screen.FOLDER && current != null) {
+            toolbar.addView(iconButton(R.drawable.ic_search, "Buscar") { askSearch(current) })
+            toolbar.addView(iconButton(R.drawable.ic_add, "Crear") { createMenu(it) })
+        }
+        toolbar.addView(iconButton(R.drawable.ic_more, "Más") { listMenu(it) })
+        page.addView(toolbar)
+
+        if (screen == Screen.FOLDER) page.addView(breadcrumbs())
+
+        val holder = FrameLayout(this)
+        val view = ListView(this)
+        view.divider = null
+        view.selector = rounded(0, 0)
+        adapter.showPath = screen == Screen.RESULTS
+        view.adapter = adapter
+        view.setOnItemClickListener { _, _, position, _ -> onItem(adapter.files[position]) }
+        view.setOnItemLongClickListener { _, _, position, _ ->
+            adapter.toggle(adapter.files[position])
+            updateSelection()
+            true
+        }
+        list = view
+        holder.addView(view, FrameLayout.LayoutParams(MATCH, MATCH))
+        val empty = label("", 15f, R.color.muted)
+        empty.gravity = 17
+        empty.maxLines = 3
+        emptyView = empty
+        holder.addView(empty, FrameLayout.LayoutParams(MATCH, MATCH))
+        page.addView(holder, params(MATCH, 0, 1f))
+
+        val bar = row()
+        bar.setBackgroundColor(getColor(R.color.card))
+        bar.setPadding(dp(8), dp(6), dp(8), dp(6))
+        bottomBar = bar
+        page.addView(bar, params(MATCH, WRAP))
+
+        root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
+        adapter.submit(emptyList())
+        updateSelection()
+        load()
+    }
+
+    private fun breadcrumbs(): View {
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        val line = row()
+        line.setPadding(dp(14), 0, dp(14), dp(8))
+        val base = volumeRoot ?: Environment.getExternalStorageDirectory()
+        val chain = generateSequence(folder) { if (it.path == base.path) null else it.parentFile }
+            .toList()
+            .reversed()
+        chain.forEach { part ->
+            val name = if (part.path == base.path) "Inicio" else part.name
+            val chip = label(name, 12f, if (part.path == folder?.path) R.color.accent else R.color.muted, true)
+            chip.background = pressable(getColor(R.color.card), 14)
+            chip.setPadding(dp(12), dp(6), dp(12), dp(6))
+            chip.setOnClickListener { openFolder(part, base) }
+            val layout = params(WRAP, WRAP)
+            layout.marginEnd = dp(6)
+            line.addView(chip, layout)
+        }
+        scroll.addView(line)
+        scroll.post { scroll.fullScroll(View.FOCUS_RIGHT) }
+        return scroll
+    }
+
+    private fun load() {
+        scanFlag.set(true)
+        val flag = AtomicBoolean(false)
+        scanFlag = flag
+        val sort = sortMode()
+        val hidden = prefs.getBoolean("hidden", false)
+        val mode = screen
+        val target = folder
+        val base = resultsRoot
+        val query = resultsQuery
+        val recent = resultsRecent
+        emptyView?.text = "Cargando…"
+        emptyView?.visibility = View.VISIBLE
+        scanner.execute {
+            val files: List<File>? = runCatching {
+                if (mode == Screen.FOLDER && target != null) {
+                    FileOps.list(target, sort, hidden)
+                } else if (base != null && query != null) {
+                    val found = FileOps.walk(base, { flag.get() }, if (recent) 5000 else 2000, query)
+                    if (recent) found.sortedByDescending { it.lastModified() }.take(200)
+                    else found.sortedByDescending { it.lastModified() }
+                } else {
+                    emptyList()
+                }
+            }.getOrNull()
+            runOnUiThread {
+                if (flag.get() || isDestroyed) return@runOnUiThread
+                adapter.submit(files.orEmpty())
+                emptyView?.text = when {
+                    files == null -> "Android no permite abrir esta carpeta"
+                    files.isEmpty() -> "No hay nada aquí"
+                    else -> ""
+                }
+                emptyView?.visibility = if (files.isNullOrEmpty()) View.VISIBLE else View.GONE
+                updateSelection()
+            }
+        }
+    }
+
+    private fun sortMode(): Sort = Sort.values()[prefs.getInt("sort", 0).coerceIn(0, Sort.values().lastIndex)]
+
+    private fun onItem(file: File) {
+        if (adapter.selected.isNotEmpty()) {
+            adapter.toggle(file)
+            updateSelection()
+        } else if (file.isDirectory) {
+            val base = volumeRoot ?: resultsRoot ?: Environment.getExternalStorageDirectory()
+            openFolder(file, base)
+        } else {
+            openFile(file)
+        }
+    }
+
+    private fun updateSelection() {
+        val selection = adapter.selected
+        titleView?.text = when {
+            selection.isNotEmpty() -> "${selection.size} seleccionados"
+            screen == Screen.RESULTS -> resultsTitle
+            folder?.path == volumeRoot?.path -> "Archivos"
+            else -> folder?.name.orEmpty()
+        }
+        val bar = bottomBar ?: return
+        bar.removeAllViews()
+        when {
+            selection.isNotEmpty() -> {
+                bar.addView(action("Copiar") { hold(false) }, params(0, WRAP, 1f))
+                bar.addView(action("Cortar") { hold(true) }, params(0, WRAP, 1f))
+                bar.addView(action("Eliminar") { confirmDelete() }, params(0, WRAP, 1f))
+                bar.addView(action("Compartir") { share() }, params(0, WRAP, 1f))
+                bar.addView(action("Más") { selectionMenu(it) }, params(0, WRAP, 1f))
+            }
+            clipboard.isNotEmpty() && screen == Screen.FOLDER -> {
+                bar.addView(action("Cancelar") {
+                    clipboard = emptyList()
+                    updateSelection()
+                }, params(0, WRAP, 1f))
+                bar.addView(action("Pegar ${clipboard.size}") { paste() }, params(0, WRAP, 2f))
+            }
+        }
+        bar.visibility = if (bar.childCount == 0) View.GONE else View.VISIBLE
+    }
+
+    private fun action(text: String, run: (View) -> Unit): TextView {
+        val view = label(text, 13f, R.color.accent, true)
+        view.gravity = 17
+        view.background = pressable(0, 16)
+        view.setPadding(dp(4), dp(14), dp(4), dp(14))
+        view.setOnClickListener { run(it) }
+        return view
+    }
+
+    private fun hold(cut: Boolean) {
+        clipboard = adapter.selected.toList()
+        cutting = cut
+        adapter.selected.clear()
+        adapter.notifyDataSetChanged()
+        updateSelection()
+        toast("Abre la carpeta de destino y pulsa Pegar")
+    }
+
+    private fun paste() {
+        val target = folder ?: return
+        val sources = clipboard
+        val move = cutting
+        runTask(if (move) "Moviendo" else "Copiando", { cancelled ->
+            sources.forEach {
+                if (move) FileOps.move(it, target, cancelled) else FileOps.copy(it, target, cancelled)
+            }
+        }) { clipboard = emptyList() }
+    }
+
+    private fun confirmDelete() {
+        val targets = adapter.selected.toList()
+        AlertDialog.Builder(this)
+            .setTitle("Eliminar ${targets.size} elemento(s)")
+            .setMessage("Se borrarán definitivamente. No hay papelera.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Eliminar") { _, _ ->
+                runTask("Eliminando", { cancelled -> targets.forEach { FileOps.delete(it, cancelled) } }) {
+                    adapter.selected.clear()
+                }
+            }
+            .show()
+    }
+
+    private fun runTask(title: String, work: (() -> Boolean) -> Unit, done: () -> Unit) {
+        val cancelled = AtomicBoolean(false)
+        val spinner = ProgressBar(this)
+        spinner.setPadding(dp(16), dp(16), dp(16), dp(16))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(spinner)
+            .setCancelable(false)
+            .setNegativeButton("Cancelar") { _, _ -> cancelled.set(true) }
+            .show()
+        worker.execute {
+            val error = runCatching { work { cancelled.get() } }.exceptionOrNull()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                dialog.dismiss()
+                if (error == null) {
+                    done()
+                    toast("Listo")
+                } else {
+                    toast(error.message ?: "No se pudo completar")
+                }
+                render()
+            }
+        }
+    }
+
+    private fun selectionMenu(anchor: View) {
+        val selection = adapter.selected.toList()
+        val single = selection.singleOrNull()
+        val options = ArrayList<Pair<String, () -> Unit>>()
+        options.add("Seleccionar todo" to {
+            adapter.selected.addAll(adapter.files)
+            adapter.notifyDataSetChanged()
+            updateSelection()
+        })
+        if (screen == Screen.FOLDER) options.add("Comprimir en ZIP" to { compress(selection) })
+        if (single != null) {
+            options.add("Renombrar" to { rename(single) })
+            options.add("Detalles" to { details(single) })
+            if (single.isDirectory) options.add("Favorito" to { toggleFavorite(single) })
+            if (single.isFile && single.extension.equals("zip", true)) {
+                options.add("Extraer aquí" to { extract(single) })
+            }
+        }
+        options.add("Quitar selección" to {
+            adapter.selected.clear()
+            adapter.notifyDataSetChanged()
+            updateSelection()
+        })
+        popup(anchor, options)
+    }
+
+    private fun popup(anchor: View, options: List<Pair<String, () -> Unit>>) {
+        val menu = PopupMenu(this, anchor)
+        options.forEachIndexed { index, option -> menu.menu.add(0, index, index, option.first) }
+        menu.setOnMenuItemClickListener {
+            options[it.itemId].second()
+            true
+        }
+        menu.show()
+    }
+
+    private fun createMenu(anchor: View) {
+        popup(anchor, listOf("Nueva carpeta" to { create(true) }, "Nuevo archivo" to { create(false) }))
+    }
+
+    private fun listMenu(anchor: View) {
+        val options = ArrayList<Pair<String, () -> Unit>>()
+        if (screen == Screen.FOLDER) {
+            options.add("Ordenar por" to { chooseSort() })
+            val hidden = prefs.getBoolean("hidden", false)
+            options.add((if (hidden) "Ocultar archivos ocultos" else "Mostrar archivos ocultos") to {
+                prefs.edit().putBoolean("hidden", !hidden).apply()
+                load()
+            })
+            folder?.let { current -> options.add("Favorito" to { toggleFavorite(current) }) }
+        }
+        options.add("Actualizar lista" to { load() })
+        options.add("Ir al inicio" to { goHome() })
+        popup(anchor, options)
+    }
+
+    private fun homeMenu(anchor: View) {
+        popup(anchor, listOf("Buscar actualizaciones" to { checkUpdate() }, "Acerca de" to { about() }))
+    }
+
+    private fun chooseSort() {
+        AlertDialog.Builder(this)
+            .setTitle("Ordenar por")
+            .setSingleChoiceItems(
+                Sort.values().map { it.label }.toTypedArray(),
+                sortMode().ordinal
+            ) { dialog, which ->
+                prefs.edit().putInt("sort", which).apply()
+                dialog.dismiss()
+                load()
+            }
+            .show()
+    }
+
+    private fun prompt(title: String, initial: String, accept: (String) -> Unit) {
+        val input = EditText(this)
+        input.isSingleLine = true
+        input.setText(initial)
+        input.setSelectAllOnFocus(true)
+        val frame = FrameLayout(this)
+        frame.setPadding(dp(20), dp(8), dp(20), 0)
+        frame.addView(input)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(frame)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Aceptar") { _, _ -> accept(input.text.toString().trim()) }
+            .create()
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = !s.isNullOrBlank()
+            }
+        })
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = initial.isNotBlank()
+        input.requestFocus()
+    }
+
+    private fun create(directory: Boolean) {
+        val parent = folder ?: return
+        prompt(if (directory) "Nueva carpeta" else "Nuevo archivo", "") { name ->
+            val target = File(parent, name)
+            val ok = FileOps.isValidName(name) && !target.exists() && runCatching {
+                if (directory) target.mkdir() else target.createNewFile()
+            }.getOrDefault(false)
+            if (!ok) toast("No se pudo crear: revisa el nombre")
+            load()
+        }
+    }
+
+    private fun rename(file: File) {
+        prompt("Renombrar", file.name) { name ->
+            val target = File(file.parentFile, name)
+            val ok = FileOps.isValidName(name) && !target.exists() && file.renameTo(target)
+            if (!ok) toast("No se pudo renombrar")
+            adapter.selected.clear()
+            render()
+        }
+    }
+
+    private fun compress(sources: List<File>) {
+        val parent = folder ?: return
+        val suggestion = if (sources.size == 1) sources[0].nameWithoutExtension else "archivos"
+        prompt("Nombre del ZIP", suggestion) { name ->
+            if (!FileOps.isValidName(name)) {
+                toast("Nombre no válido")
+                return@prompt
+            }
+            val target = FileOps.unique(parent, "${name.removeSuffix(".zip")}.zip")
+            runTask("Comprimiendo", { cancelled -> FileOps.zip(sources, target, cancelled) }) {
+                adapter.selected.clear()
+            }
+        }
+    }
+
+    private fun extract(archive: File) {
+        val parent = archive.parentFile ?: return
+        runTask("Extrayendo", { cancelled -> FileOps.unzip(archive, parent, cancelled) }) {
+            adapter.selected.clear()
+        }
+    }
+
+    private fun details(file: File) {
+        worker.execute {
+            val size = FileOps.sizeOf(file)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle(file.name)
+                    .setMessage(
+                        "Ruta: ${file.path}\n\nTamaño: ${FileOps.readableSize(size)}\n\n" +
+                            "Modificado: ${java.util.Date(file.lastModified())}"
+                    )
+                    .setPositiveButton("Cerrar", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun openFile(file: File) {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(FileShareProvider.uriFor(this, file), FileShareProvider.mimeOf(file))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(intent) }.onFailure { toast("No hay ninguna app para abrirlo") }
+    }
+
+    private fun share() {
+        val files = adapter.selected.filter { it.isFile }
+        if (files.isEmpty()) {
+            toast("Las carpetas se comparten comprimidas en ZIP")
+            return
+        }
+        val uris = ArrayList(files.map { FileShareProvider.uriFor(this, it) })
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND)
+                .setType(FileShareProvider.mimeOf(files[0]))
+                .putExtra(Intent.EXTRA_STREAM, uris[0])
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE)
+                .setType("*/*")
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        }
+        val clip = ClipData.newRawUri("", uris[0])
+        uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+        intent.clipData = clip
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(intent, "Compartir"))
+    }
+
+    private fun askSearch(base: File) {
+        prompt("Buscar", "") { text ->
+            if (text.isNotBlank()) {
+                showResults("Búsqueda: $text", base, false) { it.name.contains(text, true) }
+            }
+        }
+    }
+
+    private fun checkUpdate() {
+        val repository = BuildConfig.REPOSITORY
+        if (repository.isBlank()) {
+            toast("Disponible en los APK compilados por GitHub")
+            return
+        }
+        worker.execute {
+            val result = runCatching { Updater.latest(repository) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                val release = result.getOrNull()
+                if (release == null) {
+                    toast("No se pudo consultar GitHub")
+                } else if (!Updater.isNewer(release.version, BuildConfig.VERSION_NAME)) {
+                    toast("Ya tienes la última versión")
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Versión ${release.version} disponible")
+                        .setMessage("Descarga el APK e instálalo encima. Tus ajustes se conservan.")
+                        .setNegativeButton("Después", null)
+                        .setPositiveButton("Descargar") { _, _ ->
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page))) }
+                                .onFailure { toast("No hay navegador disponible") }
+                        }
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun about() {
+        AlertDialog.Builder(this)
+            .setTitle("Neykoor Files")
+            .setMessage("Versión ${BuildConfig.VERSION_NAME}")
+            .setPositiveButton("Cerrar", null)
+            .show()
+    }
+
+    private fun goHome() {
+        adapter.selected.clear()
+        screen = Screen.HOME
+        render()
+    }
+
+    private fun goBack() {
+        val current = folder
+        if (adapter.selected.isNotEmpty()) {
+            adapter.selected.clear()
+            adapter.notifyDataSetChanged()
+            updateSelection()
+        } else if (screen == Screen.FOLDER && current != null && current.path != volumeRoot?.path) {
+            val parent = current.parentFile
+            if (parent == null) goHome() else openFolder(parent, volumeRoot ?: parent)
+        } else {
+            goHome()
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onBackPressed() {
+        if (screen == Screen.HOME) super.onBackPressed() else goBack()
+    }
+
+    private fun toast(text: String) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    }
+}
