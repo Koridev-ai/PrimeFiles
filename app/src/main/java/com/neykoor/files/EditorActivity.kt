@@ -45,13 +45,13 @@ class EditorActivity : BaseActivity() {
         toolbar.addView(iconButton(R.drawable.ic_more, "Más") { menu(it) })
         page.addView(toolbar)
 
-        editor = EditText(this)
+        editor = CodeEditor(this, file.name)
         editor.typeface = Typeface.MONOSPACE
         editor.textSize = 13f
         editor.setTextColor(getColor(R.color.text))
         editor.background = rounded(getColor(R.color.card), 0)
         editor.gravity = 48 or 3
-        editor.setPadding(dp(12), dp(12), dp(12), dp(12))
+        editor.setPadding(dp(4), dp(8), dp(4), dp(8))
         editor.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         editor.isSaveEnabled = false
