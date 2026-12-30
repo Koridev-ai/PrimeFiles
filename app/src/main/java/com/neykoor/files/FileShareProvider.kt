@@ -32,7 +32,9 @@ class FileShareProvider : ContentProvider() {
     private fun fileOf(uri: Uri): File {
         val file = File(uri.path ?: throw FileNotFoundException()).canonicalFile
         val privateDir = context?.dataDir?.canonicalFile
-        if (privateDir != null && file.toPath().startsWith(privateDir.toPath())) {
+        val preview = context?.let { File(it.cacheDir, "preview").canonicalFile }
+        val isPreview = preview != null && file.toPath().startsWith(preview.toPath())
+        if (!isPreview && privateDir != null && file.toPath().startsWith(privateDir.toPath())) {
             throw FileNotFoundException()
         }
         return file
