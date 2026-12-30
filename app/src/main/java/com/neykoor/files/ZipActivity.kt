@@ -147,6 +147,7 @@ class ZipActivity : BaseActivity() {
                 folder = item.path
                 show()
             }
+            GalleryActivity.isMedia(item.name) -> GalleryActivity.openInZip(this, archive, folder, item.path)
             else -> preview(item)
         }
     }
