@@ -227,9 +227,14 @@ object FileOps {
         ZipFile(archive, Charset.forName("IBM437"))
     }
 
-    fun zipItems(archive: File): List<ZipItem> = openZip(archive).use { zip ->
-        zip.entries().toList().map { ZipItem(it.name, it.size.coerceAtLeast(0)) }
-    }
+    fun zipItems(archive: File): List<ZipItem> =
+        if (RarArchive.handles(archive)) {
+            RarArchive.items(archive)
+        } else {
+            openZip(archive).use { zip ->
+                zip.entries().toList().map { ZipItem(it.name, it.size.coerceAtLeast(0)) }
+            }
+        }
 
     fun zipChildren(items: List<ZipItem>, folder: String): List<ZipItem> {
         val found = LinkedHashMap<String, ZipItem>()
@@ -246,6 +251,7 @@ object FileOps {
     }
 
     fun extractEntry(archive: File, path: String, target: File) {
+        if (RarArchive.handles(archive)) return RarArchive.extractEntry(archive, path, target)
         target.parentFile?.mkdirs()
         val partial = File(target.path + ".parte")
         try {
@@ -270,6 +276,10 @@ object FileOps {
         val root = unique(targetDir, archive.nameWithoutExtension.ifBlank { "extraido" })
         if (!root.mkdir()) throw IOException("No se pudo crear ${root.name}")
         try {
+            if (RarArchive.handles(archive)) {
+                RarArchive.extractAll(archive, root, cancelled, only)
+                return root
+            }
             openZip(archive).use { zip ->
                 for (entry in zip.entries()) {
                     if (cancelled()) throw CancelledException()
