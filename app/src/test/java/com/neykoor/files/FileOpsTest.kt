@@ -1,0 +1,86 @@
+package com.neykoor.files
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class FileOpsTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    @Test
+    fun copyNeverOverwrites() {
+        val dir = temp.newFolder("a")
+        val file = File(dir, "nota.txt").apply { writeText("uno") }
+        val copy = FileOps.copy(file, dir)
+        assertEquals("nota (1).txt", copy.name)
+        assertEquals("uno", copy.readText())
+        assertEquals("uno", file.readText())
+    }
+
+    @Test
+    fun folderCannotGoInsideItself() {
+        val dir = temp.newFolder("a")
+        val child = File(dir, "b").apply { mkdir() }
+        assertThrows(IOException::class.java) { FileOps.copy(dir, child) }
+        assertThrows(IOException::class.java) { FileOps.move(dir, child) }
+        assertTrue(child.exists())
+    }
+
+    @Test
+    fun cancelledMoveKeepsSource() {
+        val source = temp.newFile("x.bin")
+        val target = temp.newFolder("t")
+        assertThrows(CancelledException::class.java) { FileOps.copy(source, target) { true } }
+        assertTrue(source.exists())
+        assertFalse(File(target, "x.bin").exists())
+    }
+
+    @Test
+    fun zipRoundTrip() {
+        val dir = temp.newFolder("datos")
+        File(dir, "sub").mkdir()
+        File(dir, "sub/a.txt").writeText("hola")
+        val archive = File(temp.root, "datos.zip")
+        FileOps.zip(listOf(dir), archive)
+        val result = FileOps.unzip(archive, temp.newFolder("out"))
+        assertEquals("hola", File(result, "datos/sub/a.txt").readText())
+    }
+
+    @Test
+    fun unzipRejectsPathTraversal() {
+        val archive = temp.newFile("malo.zip")
+        ZipOutputStream(archive.outputStream()).use {
+            it.putNextEntry(ZipEntry("../fuera.txt"))
+            it.write(1)
+            it.closeEntry()
+        }
+        val out = temp.newFolder("out")
+        assertThrows(IOException::class.java) { FileOps.unzip(archive, out) }
+        assertFalse(File(out, "fuera.txt").exists())
+    }
+
+    @Test
+    fun deleteRemovesTree() {
+        val dir = temp.newFolder("d")
+        File(dir, "e").mkdir()
+        File(dir, "e/f").writeText("x")
+        FileOps.delete(dir)
+        assertFalse(dir.exists())
+    }
+
+    @Test
+    fun comparesVersions() {
+        assertTrue(Updater.isNewer("1.0.10", "1.0.9"))
+        assertFalse(Updater.isNewer("1.0.9", "1.0.9"))
+    }
+}
