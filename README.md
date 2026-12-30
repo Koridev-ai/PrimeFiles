@@ -30,6 +30,7 @@ Neykoor Files reúne el almacenamiento de tu teléfono en una sola pantalla: cu�
 - Crear carpetas y archivos
 - Comprimir en ZIP, ver su contenido y extraer todo o solo una parte
 - Editor de texto con guardar, deshacer y buscar
+- Galería para deslizar entre imágenes y videos, también dentro de un ZIP
 
 ### Navegación
 
