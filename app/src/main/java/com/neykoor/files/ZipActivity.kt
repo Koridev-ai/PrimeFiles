@@ -99,7 +99,7 @@ class ZipActivity : BaseActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 items = result.getOrNull() ?: run {
-                    toast("No se pudo abrir el ZIP")
+                    toast(result.exceptionOrNull()?.message ?: "No se pudo abrir el archivo")
                     finish()
                     return@runOnUiThread
                 }
@@ -110,7 +110,7 @@ class ZipActivity : BaseActivity() {
 
     private fun show() {
         shown = FileOps.zipChildren(items, folder)
-        empty.text = "El ZIP está vacío"
+        empty.text = "El archivo está vacío"
         empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         adapter.notifyDataSetChanged()
         refreshBar()
