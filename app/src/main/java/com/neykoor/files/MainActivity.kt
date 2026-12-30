@@ -500,7 +500,7 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    private fun isZip(file: File): Boolean = file.isFile && file.extension.equals("zip", true)
+    private fun isZip(file: File): Boolean = file.isFile && (file.extension.equals("zip", true) || RarArchive.handles(file))
 
     private fun edit(file: File) {
         startActivity(Intent(this, EditorActivity::class.java).putExtra("path", file.path))
@@ -737,7 +737,7 @@ class MainActivity : BaseActivity() {
         }
         if (single != null && isZip(single)) {
             options.add(MenuEntry(Glyph.EXTRACT, "Extraer aquí") { extract(single) })
-            options.add(MenuEntry(Glyph.OPEN, "Ver ZIP") { viewZip(single) })
+            options.add(MenuEntry(Glyph.OPEN, "Ver contenido") { viewZip(single) })
         }
         if (single != null && single.isFile) {
             options.add(MenuEntry(Glyph.TEXT, "Abrir como texto") { edit(single) })
