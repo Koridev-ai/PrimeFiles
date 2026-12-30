@@ -35,6 +35,11 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:exported="false" />
 
+        <activity
+            android:name=".GalleryActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density"
+            android:exported="false" />
+
         <provider
             android:name=".FileShareProvider"
             android:authorities="${applicationId}.files"
