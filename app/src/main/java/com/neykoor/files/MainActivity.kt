@@ -471,6 +471,8 @@ class MainActivity : BaseActivity() {
             openFolder(file, base)
         } else if (isZip(file)) {
             viewZip(file)
+        } else if (GalleryActivity.isMedia(file.name)) {
+            GalleryActivity.open(this, file, adapter.files)
         } else if (TextDocument.isText(file.name) && file.length() <= TextDocument.LIMIT) {
             edit(file)
         } else {
