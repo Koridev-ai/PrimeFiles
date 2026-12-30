@@ -12,7 +12,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.ImageView
-import android.widget.TextView
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -20,8 +19,6 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 class FilesAdapter(private val context: Context) : BaseAdapter() {
-
-    private class Holder(val row: View, val icon: ImageView, val name: TextView, val info: TextView)
 
     var files: List<File> = emptyList()
         private set
@@ -56,39 +53,20 @@ class FilesAdapter(private val context: Context) : BaseAdapter() {
     override fun getItemId(position: Int): Long = position.toLong()
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-        val view = convertView ?: createRow()
-        val holder = view.tag as Holder
+        val view = convertView ?: context.fileRow().view
+        val holder = view.tag as FileRow
         val file = files[position]
         val kind = FileOps.kindOf(file)
         val chosen = file in selected
 
         holder.name.text = file.name
         holder.info.text = describe(file, kind)
-        holder.row.background = context.pressable(
+        holder.card.background = context.pressable(
             context.getColor(if (chosen) R.color.accent_soft else R.color.card), 18
         )
         showIcon(holder.icon, file, kind)
 
         return view
-    }
-
-    private fun createRow(): View {
-        val row = context.row()
-        row.setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
-        val icon = context.badge(R.drawable.ic_file, Kind.OTHER.tint(), 44)
-        val texts = context.column()
-        texts.setPadding(context.dp(14), 0, 0, 0)
-        val name = context.label("", 15f, R.color.text, true)
-        val info = context.label("", 12f, R.color.muted)
-        texts.addView(name)
-        texts.addView(info)
-        row.addView(icon)
-        row.addView(texts, params(0, WRAP, 1f))
-        val wrapper = context.column()
-        wrapper.setPadding(context.dp(12), context.dp(3), context.dp(12), context.dp(3))
-        wrapper.addView(row, params(MATCH, WRAP))
-        wrapper.tag = Holder(row, icon, name, info)
-        return wrapper
     }
 
     private fun describe(file: File, kind: Kind): String {
