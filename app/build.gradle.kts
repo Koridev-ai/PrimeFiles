@@ -11,7 +11,7 @@ val localKeys = Properties().apply {
 }
 
 fun secret(name: String): String? =
-    System.getenv(name)?.takeIf { it.isNotBlank() } ?: localKeys.getProperty(name)
+    (System.getenv(name)?.takeIf { it.isNotBlank() } ?: localKeys.getProperty(name))?.trim()
 
 val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 val repository = System.getenv("GITHUB_REPOSITORY") ?: ""
