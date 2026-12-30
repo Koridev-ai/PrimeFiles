@@ -4,13 +4,20 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.charset.Charset
 import java.nio.file.Files
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class CancelledException : IOException("Operación cancelada")
+
+data class ZipItem(val path: String, val size: Long) {
+    val isDirectory: Boolean get() = path.endsWith("/")
+    val name: String get() = path.removeSuffix("/").substringAfterLast('/')
+}
 
 enum class Kind { FOLDER, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER }
 
@@ -23,7 +30,8 @@ object FileOps {
     private val audios = setOf("mp3", "m4a", "ogg", "opus", "wav", "flac", "aac", "amr")
     private val documents = setOf(
         "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "json", "xml",
-        "csv", "html", "js", "ts", "kt", "java", "py", "sh", "log", "epub"
+        "csv", "html", "js", "ts", "kt", "java", "py", "sh", "log", "epub", "yml", "yaml",
+        "css", "kts", "gradle", "properties", "ini", "toml"
     )
     private val archives = setOf("zip", "rar", "7z", "tar", "gz", "xz", "jar")
 
@@ -206,13 +214,52 @@ object FileOps {
         }
     }
 
-    fun unzip(archive: File, targetDir: File, cancelled: () -> Boolean = { false }): File {
+    private fun openZip(archive: File): ZipFile = try {
+        ZipFile(archive).also { zip ->
+            try {
+                zip.entries().toList()
+            } catch (error: IllegalArgumentException) {
+                zip.close()
+                throw ZipException("Nombres no UTF-8")
+            }
+        }
+    } catch (error: ZipException) {
+        ZipFile(archive, Charset.forName("IBM437"))
+    }
+
+    fun zipItems(archive: File): List<ZipItem> = openZip(archive).use { zip ->
+        zip.entries().toList().map { ZipItem(it.name, it.size.coerceAtLeast(0)) }
+    }
+
+    fun zipChildren(items: List<ZipItem>, folder: String): List<ZipItem> {
+        val found = LinkedHashMap<String, ZipItem>()
+        for (item in items) {
+            if (!item.path.startsWith(folder) || item.path == folder) continue
+            val rest = item.path.substring(folder.length)
+            val slash = rest.indexOf('/')
+            val path = if (slash < 0) item.path else folder + rest.substring(0, slash + 1)
+            found[path] = ZipItem(path, if (slash < 0) item.size else 0)
+        }
+        return found.values.sortedWith(
+            compareByDescending<ZipItem> { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) }
+        )
+    }
+
+    fun unzip(
+        archive: File,
+        targetDir: File,
+        cancelled: () -> Boolean = { false },
+        only: Set<String>? = null
+    ): File {
         val root = unique(targetDir, archive.nameWithoutExtension.ifBlank { "extraido" })
         if (!root.mkdir()) throw IOException("No se pudo crear ${root.name}")
         try {
-            ZipFile(archive).use { zip ->
+            openZip(archive).use { zip ->
                 for (entry in zip.entries()) {
                     if (cancelled()) throw CancelledException()
+                    if (only != null && only.none { entry.name == it || (it.endsWith("/") && entry.name.startsWith(it)) }) {
+                        continue
+                    }
                     val output = File(root, entry.name)
                     if (!isInside(output, root)) throw IOException("El ZIP contiene rutas no seguras")
                     if (entry.isDirectory) {
@@ -227,6 +274,7 @@ object FileOps {
             }
         } catch (error: Exception) {
             runCatching { delete(root) }
+            if (error is ZipException) throw IOException("ZIP dañado o protegido con contraseña")
             throw error
         }
         return root
