@@ -1,14 +1,69 @@
+<div align="center">
+
 # Neykoor Files
 
-Gestor de archivos para Android 8.0 o superior.
+**Todo en su sitio.**
 
-## Funciones
+Un gestor de archivos para Android, limpio, ligero y sin complicaciones.
 
-- Almacenamiento interno y SD con barra de uso
-- Categorías: imágenes, videos, audio, documentos, APK, comprimidos, descargas y recientes
-- Copiar, cortar, pegar, renombrar, eliminar y compartir, con selección múltiple
+![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white)
+
+</div>
+
+## Sobre la app
+
+Neykoor Files reúne el almacenamiento de tu teléfono en una sola pantalla: cuánto espacio queda, dónde están tus fotos, videos y documentos, y tus carpetas favoritas a un toque.
+
+## Características
+
+### Inicio
+
+- Uso del almacenamiento interno y de la tarjeta SD
+- Categorías: imágenes, videos, audio, documentos, APK y comprimidos
+- Acceso directo a descargas, archivos recientes y favoritos
+
+### Gestión de archivos
+
+- Copiar, cortar, pegar, renombrar y eliminar
+- Selección múltiple y compartir
+- Crear carpetas y archivos
 - Comprimir y extraer ZIP
-- Búsqueda, orden, archivos ocultos, favoritos y miniaturas
-- Tema claro y oscuro
-- Aviso de nuevas versiones desde GitHub Releases
 
+### Navegación
+
+- Búsqueda dentro de carpetas y subcarpetas
+- Orden por nombre, fecha, tamaño o tipo
+- Miniaturas de imágenes y videos
+- Archivos ocultos a elección
+
+## Diseño
+
+Interfaz en español, con tarjetas redondeadas, un color para cada tipo de archivo y tema claro u oscuro según el sistema.
+
+## Seguridad de tus archivos
+
+- Copiar y mover nunca sobrescriben: si el nombre ya existe, se crea una copia numerada.
+- Antes de eliminar se pide confirmación.
+- Al extraer un ZIP se bloquean las rutas que intentan salir de la carpeta de destino.
+- Sin anuncios ni rastreadores.
+
+## Permisos
+
+| Permiso | Para qué se usa |
+|---|---|
+| Acceso a archivos | Ver y organizar el almacenamiento |
+| Instalar aplicaciones | Abrir archivos APK |
+| Internet | Buscar nuevas versiones en GitHub |
+
+## Tecnología
+
+Escrita en Kotlin sobre las APIs nativas de Android, sin librerías externas de interfaz.
+
+---
+
+<div align="center">
+
+Hecho por **Neykoor**
+
+</div>
