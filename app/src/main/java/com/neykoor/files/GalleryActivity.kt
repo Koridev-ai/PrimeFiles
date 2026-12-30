@@ -1,5 +1,6 @@
 package com.neykoor.files
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -50,6 +51,8 @@ class GalleryActivity : BaseActivity() {
     private var media: List<Media> = emptyList()
     private var archive: File? = null
     private var index = 0
+    private var revision = 0
+    private var deleting = false
     private var video: VideoView? = null
     private lateinit var pager: SwipePager
     private lateinit var title: TextView
@@ -72,7 +75,14 @@ class GalleryActivity : BaseActivity() {
         texts.addView(title)
         texts.addView(counter)
         toolbar.addView(texts, params(0, WRAP, 1f))
-        toolbar.addView(textAction("Abrir con") { openOutside() })
+        if (archive == null) {
+            val remove = textAction("Eliminar") { confirmDelete() }
+            remove.setPadding(dp(10), dp(14), dp(10), dp(14))
+            toolbar.addView(remove)
+        }
+        val open = textAction("Abrir con") { openOutside() }
+        open.setPadding(dp(10), dp(14), dp(10), dp(14))
+        toolbar.addView(open)
         page.addView(toolbar)
 
         val stage = FrameLayout(this)
@@ -163,12 +173,13 @@ class GalleryActivity : BaseActivity() {
         val item = media[position]
         val width = pager.width
         val height = pager.height
+        val requested = revision
         worker.execute {
             if (position !in index - 1..index + 1) return@execute
             val file = runCatching { fileOf(position, item) }.getOrNull()
             val drawable = file?.let { runCatching { decode(it, width, height) }.getOrNull() }
             runOnUiThread {
-                if (isDestroyed || file == null) return@runOnUiThread
+                if (isDestroyed || file == null || requested != revision) return@runOnUiThread
                 files[position] = file
                 val slot = position - index + 1
                 if (drawable == null || slot !in 0..2) return@runOnUiThread
@@ -248,6 +259,55 @@ class GalleryActivity : BaseActivity() {
         pager.removeView(playing)
         video = null
         play.visibility = View.VISIBLE
+    }
+
+    private fun confirmDelete() {
+        if (deleting) return
+        val item = media.getOrNull(index) ?: return
+        val isVideo = FileOps.kindOfName(item.name) == Kind.VIDEO
+        stopVideo()
+        AlertDialog.Builder(this)
+            .setTitle(if (isVideo) "Eliminar video" else "Eliminar imagen")
+            .setMessage("${item.name} se borrará definitivamente. No hay papelera.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Eliminar") { _, _ -> delete(item) }
+            .show()
+    }
+
+    private fun delete(item: Media) {
+        deleting = true
+        stopVideo()
+        worker.execute {
+            val error = runCatching { FileOps.delete(File(item.path)) }.exceptionOrNull()
+            runOnUiThread {
+                deleting = false
+                if (isDestroyed) return@runOnUiThread
+                if (error != null) {
+                    toast(error.message ?: "No se pudo eliminar")
+                } else {
+                    remove(item)
+                }
+            }
+        }
+    }
+
+    private fun remove(item: Media) {
+        val position = media.indexOfFirst { it.path == item.path }
+        if (position < 0) return
+        stopVideo()
+        media = media.filterIndexed { i, _ -> i != position }
+        queue = queue.filter { it != item.path }
+        revision++
+        loaded.clear()
+        files.clear()
+        toast("Eliminado")
+        if (media.isEmpty()) {
+            finish()
+            return
+        }
+        if (position < index) index--
+        index = index.coerceIn(0, media.lastIndex)
+        bind()
     }
 
     private fun openOutside() {
