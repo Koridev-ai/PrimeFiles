@@ -9,12 +9,18 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewConfiguration
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.VideoView
 import java.io.File
@@ -54,6 +60,26 @@ class GalleryActivity : BaseActivity() {
     private var revision = 0
     private var deleting = false
     private var video: VideoView? = null
+    private var player: MediaPlayer? = null
+    private var seeking = false
+    private var waitingTap = false
+    private val durations = HashMap<Int, Int>()
+    private val handler = Handler(Looper.getMainLooper())
+    private val singleTap = Runnable {
+        waitingTap = false
+        toggleVideo()
+    }
+    private val progress = object : Runnable {
+        override fun run() {
+            val playing = video ?: return
+            if (!seeking && playing.isPlaying) showProgress(playing.currentPosition)
+            handler.postDelayed(this, 250)
+        }
+    }
+    private lateinit var controls: LinearLayout
+    private lateinit var seekBar: SeekBar
+    private lateinit var elapsed: TextView
+    private lateinit var total: TextView
     private lateinit var pager: SwipePager
     private lateinit var title: TextView
     private lateinit var counter: TextView
@@ -88,12 +114,15 @@ class GalleryActivity : BaseActivity() {
         val stage = FrameLayout(this)
         pager = SwipePager(this)
         pager.canMove = { index + it in media.indices }
-        pager.onMoveStart = { stopVideo() }
+        pager.onMoveStart = {
+            cancelTap()
+            stopVideo()
+        }
         pager.onMoved = {
             index += it
             bind()
         }
-        pager.onTap = { toggleVideo() }
+        pager.onTap = { tap() }
         stage.addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
         play = ImageView(this)
         play.setImageResource(android.R.drawable.ic_media_play)
@@ -103,6 +132,7 @@ class GalleryActivity : BaseActivity() {
         center.gravity = Gravity.CENTER
         stage.addView(play, center)
         page.addView(stage, params(MATCH, 0, 1f))
+        page.addView(videoControls(), params(MATCH, WRAP))
         root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
         load(start, savedInstanceState?.getInt("index"))
     }
@@ -156,6 +186,9 @@ class GalleryActivity : BaseActivity() {
         title.text = item.name
         counter.text = "${index + 1} / ${media.size}"
         play.visibility = if (FileOps.kindOfName(item.name) == Kind.VIDEO) View.VISIBLE else View.GONE
+        controls.visibility = if (FileOps.kindOfName(item.name) == Kind.VIDEO) View.VISIBLE else View.GONE
+        showDuration()
+        showProgress(0)
         loaded.keys.retainAll(setOf(index - 1, index, index + 1))
         pager.pages.forEachIndexed { slot, view ->
             val position = index + slot - 1
@@ -178,9 +211,12 @@ class GalleryActivity : BaseActivity() {
             if (position !in index - 1..index + 1) return@execute
             val file = runCatching { fileOf(position, item) }.getOrNull()
             val drawable = file?.let { runCatching { decode(it, width, height) }.getOrNull() }
+            val duration = file?.takeIf { FileOps.kindOfName(it.name) == Kind.VIDEO }?.let { durationOf(it) }
             runOnUiThread {
                 if (isDestroyed || file == null || requested != revision) return@runOnUiThread
                 files[position] = file
+                if (duration != null) durations[position] = duration
+                if (position == index && video == null) showDuration()
                 val slot = position - index + 1
                 if (drawable == null || slot !in 0..2) return@runOnUiThread
                 loaded[position] = drawable
@@ -223,6 +259,100 @@ class GalleryActivity : BaseActivity() {
         return BitmapFactory.decodeFile(file.path, options)?.let { BitmapDrawable(resources, it) }
     }
 
+    private fun videoControls(): View {
+        controls = row()
+        controls.setPadding(dp(14), dp(10), dp(14), dp(14))
+        elapsed = label("0:00", 12f, R.color.muted)
+        total = label("0:00", 12f, R.color.muted)
+        seekBar = SeekBar(this)
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                if (fromUser) elapsed.text = time(value)
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar) {
+                seeking = true
+            }
+
+            override fun onStopTrackingTouch(bar: SeekBar) {
+                seeking = false
+                seekTo(bar.progress)
+            }
+        })
+        controls.addView(elapsed)
+        controls.addView(seekBar, params(0, WRAP, 1f))
+        controls.addView(total)
+        controls.visibility = View.GONE
+        return controls
+    }
+
+    private fun durationOf(file: File): Int? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.path)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull()
+        } catch (error: Exception) {
+            null
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun time(millis: Int): String {
+        val seconds = millis / 1000
+        val minutes = seconds / 60
+        val rest = (seconds % 60).toString().padStart(2, '0')
+        if (minutes < 60) return "$minutes:$rest"
+        return "${minutes / 60}:${(minutes % 60).toString().padStart(2, '0')}:$rest"
+    }
+
+    private fun showDuration() {
+        val duration = durations[index] ?: 0
+        seekBar.max = duration
+        total.text = time(duration)
+    }
+
+    private fun showProgress(position: Int) {
+        seekBar.progress = position
+        elapsed.text = time(position)
+    }
+
+    private fun tap() {
+        val item = media.getOrNull(index) ?: return
+        if (FileOps.kindOfName(item.name) != Kind.VIDEO) return
+        if (waitingTap) {
+            cancelTap()
+            forward()
+        } else {
+            waitingTap = true
+            handler.postDelayed(singleTap, ViewConfiguration.getDoubleTapTimeout().toLong())
+        }
+    }
+
+    private fun cancelTap() {
+        handler.removeCallbacks(singleTap)
+        waitingTap = false
+    }
+
+    private fun forward() {
+        val current = video?.currentPosition ?: 0
+        val target = current + 5000
+        val duration = durations[index] ?: 0
+        seekTo(if (duration > 0) minOf(target, duration) else target)
+    }
+
+    private fun seekTo(position: Int) {
+        if (video == null) toggleVideo()
+        val playing = video ?: return
+        val ready = player
+        if (ready != null && Build.VERSION.SDK_INT >= 26) {
+            ready.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
+        } else {
+            playing.seekTo(position)
+        }
+        showProgress(position)
+    }
+
     private fun toggleVideo() {
         val playing = video
         if (playing != null) {
@@ -242,7 +372,15 @@ class GalleryActivity : BaseActivity() {
         layout.gravity = Gravity.CENTER
         pager.addView(view, layout)
         video = view
-        view.setOnCompletionListener { play.visibility = View.VISIBLE }
+        view.setOnPreparedListener {
+            player = it
+            durations[index] = it.duration
+            showDuration()
+        }
+        view.setOnCompletionListener {
+            showProgress(seekBar.max)
+            play.visibility = View.VISIBLE
+        }
         view.setOnErrorListener { _, _, _ ->
             stopVideo()
             toast("No se puede reproducir aquí")
@@ -251,19 +389,24 @@ class GalleryActivity : BaseActivity() {
         view.setVideoPath(file.path)
         view.start()
         play.visibility = View.GONE
+        handler.post(progress)
     }
 
     private fun stopVideo() {
         val playing = video ?: return
+        handler.removeCallbacks(progress)
         playing.stopPlayback()
         pager.removeView(playing)
         video = null
+        player = null
+        showProgress(0)
         play.visibility = View.VISIBLE
     }
 
     private fun confirmDelete() {
         if (deleting) return
         val item = media.getOrNull(index) ?: return
+        cancelTap()
         val isVideo = FileOps.kindOfName(item.name) == Kind.VIDEO
         stopVideo()
         AlertDialog.Builder(this)
@@ -300,6 +443,7 @@ class GalleryActivity : BaseActivity() {
         revision++
         loaded.clear()
         files.clear()
+        durations.clear()
         toast("Eliminado")
         if (media.isEmpty()) {
             finish()
@@ -320,6 +464,7 @@ class GalleryActivity : BaseActivity() {
     }
 
     override fun onPause() {
+        cancelTap()
         stopVideo()
         super.onPause()
     }
