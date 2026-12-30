@@ -79,6 +79,35 @@ class FileOpsTest {
     }
 
     @Test
+    fun browsesAndExtractsPartOfZip() {
+        val archive = temp.newFile("p.zip")
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            listOf("a/uno.txt", "a/b/dos.txt", "tres.txt").forEach {
+                zip.putNextEntry(ZipEntry(it))
+                zip.write(1)
+                zip.closeEntry()
+            }
+        }
+        val items = FileOps.zipItems(archive)
+        assertEquals(listOf("a/", "tres.txt"), FileOps.zipChildren(items, "").map { it.path })
+        assertEquals(listOf("a/b/", "a/uno.txt"), FileOps.zipChildren(items, "a/").map { it.path })
+        val result = FileOps.unzip(archive, temp.newFolder("o"), only = setOf("a/b/"))
+        assertTrue(File(result, "a/b/dos.txt").exists())
+        assertFalse(File(result, "tres.txt").exists())
+    }
+
+    @Test
+    fun editorKeepsEncodingAndLineBreaks() {
+        val file = temp.newFile("n.txt")
+        val original = "año\r\nfin".toByteArray(Charsets.ISO_8859_1)
+        file.writeBytes(original)
+        val document = TextDocument.read(file)
+        assertEquals("año\nfin", document.text)
+        document.save(file, document.text)
+        assertTrue(original.contentEquals(file.readBytes()))
+    }
+
+    @Test
     fun comparesVersions() {
         assertTrue(Updater.isNewer("1.0.10", "1.0.9"))
         assertFalse(Updater.isNewer("1.0.9", "1.0.9"))
