@@ -108,6 +108,19 @@ class FileOpsTest {
     }
 
     @Test
+    fun extractsOneEntryFromZip() {
+        val archive = temp.newFile("g.zip")
+        ZipOutputStream(archive.outputStream()).use {
+            it.putNextEntry(ZipEntry("fotos/a.jpg"))
+            it.write(7)
+            it.closeEntry()
+        }
+        val target = File(temp.root, "cache/0.jpg")
+        FileOps.extractEntry(archive, "fotos/a.jpg", target)
+        assertEquals(1L, target.length())
+    }
+
+    @Test
     fun comparesVersions() {
         assertTrue(Updater.isNewer("1.0.10", "1.0.9"))
         assertFalse(Updater.isNewer("1.0.9", "1.0.9"))
