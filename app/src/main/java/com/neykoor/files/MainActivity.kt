@@ -1,7 +1,6 @@
 package com.neykoor.files
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Context
@@ -18,7 +17,6 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
-import android.view.WindowInsets
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -28,13 +26,16 @@ import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MainActivity : Activity() {
+class MainActivity : BaseActivity() {
+
+    private companion object {
+        const val ZIP_REQUEST = 2
+    }
 
     private enum class Screen { HOME, FOLDER, RESULTS }
 
@@ -42,7 +43,6 @@ class MainActivity : Activity() {
 
     private val worker = Executors.newSingleThreadExecutor()
     private val scanner = Executors.newSingleThreadExecutor()
-    private lateinit var root: FrameLayout
     private lateinit var adapter: FilesAdapter
     private val prefs by lazy { getSharedPreferences("files", Context.MODE_PRIVATE) }
 
@@ -66,10 +66,6 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         adapter = FilesAdapter(this)
-        root = FrameLayout(this)
-        root.setBackgroundColor(getColor(R.color.bg))
-        applyInsets(root)
-        setContentView(root)
         savedInstanceState?.getString("folder")?.let { path ->
             folder = File(path)
             volumeRoot = volumes().map { it.root }.firstOrNull { path.startsWith(it.path) }
@@ -93,19 +89,6 @@ class MainActivity : Activity() {
         worker.shutdown()
         adapter.close()
         super.onDestroy()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun applyInsets(view: View) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            view.setOnApplyWindowInsetsListener { target, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                target.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                insets
-            }
-        } else {
-            view.fitsSystemWindows = true
-        }
     }
 
     private fun hasAccess(): Boolean = if (Build.VERSION.SDK_INT >= 30) {
@@ -486,9 +469,34 @@ class MainActivity : Activity() {
         } else if (file.isDirectory) {
             val base = volumeRoot ?: resultsRoot ?: Environment.getExternalStorageDirectory()
             openFolder(file, base)
+        } else if (isZip(file)) {
+            viewZip(file)
+        } else if (TextDocument.isText(file.name) && file.length() <= TextDocument.LIMIT) {
+            edit(file)
         } else {
             openFile(file)
         }
+    }
+
+    private fun isZip(file: File): Boolean = file.isFile && file.extension.equals("zip", true)
+
+    private fun edit(file: File) {
+        startActivity(Intent(this, EditorActivity::class.java).putExtra("path", file.path))
+    }
+
+    private fun viewZip(file: File) {
+        startActivityForResult(Intent(this, ZipActivity::class.java).putExtra("path", file.path), ZIP_REQUEST)
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val path = data?.getStringExtra("folder") ?: return
+        if (requestCode != ZIP_REQUEST || resultCode != RESULT_OK) return
+        adapter.selected.clear()
+        folder = File(path)
+        volumeRoot = volumes().map { it.root }.firstOrNull { path.startsWith(it.path) }
+        screen = Screen.FOLDER
     }
 
     private fun updateSelection() {
@@ -501,32 +509,38 @@ class MainActivity : Activity() {
         }
         val bar = bottomBar ?: return
         bar.removeAllViews()
+        bar.orientation = LinearLayout.VERTICAL
         when {
             selection.isNotEmpty() -> {
-                bar.addView(action("Copiar") { hold(false) }, params(0, WRAP, 1f))
-                bar.addView(action("Cortar") { hold(true) }, params(0, WRAP, 1f))
-                bar.addView(action("Eliminar") { confirmDelete() }, params(0, WRAP, 1f))
-                bar.addView(action("Compartir") { share() }, params(0, WRAP, 1f))
-                bar.addView(action("Más") { selectionMenu(it) }, params(0, WRAP, 1f))
+                val main = row()
+                main.addView(textAction("Copiar") { hold(false) }, params(0, WRAP, 1f))
+                main.addView(textAction("Cortar") { hold(true) }, params(0, WRAP, 1f))
+                main.addView(textAction("Eliminar") { confirmDelete() }, params(0, WRAP, 1f))
+                main.addView(textAction("Compartir") { share() }, params(0, WRAP, 1f))
+                main.addView(textAction("Más") { selectionMenu(it) }, params(0, WRAP, 1f))
+                val zip = row()
+                if (screen == Screen.FOLDER) {
+                    zip.addView(textAction("Crear ZIP") { compress(adapter.selected.toList()) }, params(0, WRAP, 1f))
+                }
+                val archive = selection.singleOrNull()?.takeIf { isZip(it) }
+                if (archive != null) {
+                    zip.addView(textAction("Ver ZIP") { viewZip(archive) }, params(0, WRAP, 1f))
+                    zip.addView(textAction("Extraer aquí") { extract(archive) }, params(0, WRAP, 1f))
+                }
+                if (zip.childCount > 0) bar.addView(zip, params(MATCH, WRAP))
+                bar.addView(main, params(MATCH, WRAP))
             }
             clipboard.isNotEmpty() && screen == Screen.FOLDER -> {
-                bar.addView(action("Cancelar") {
+                val paste = row()
+                paste.addView(textAction("Cancelar") {
                     clipboard = emptyList()
                     updateSelection()
                 }, params(0, WRAP, 1f))
-                bar.addView(action("Pegar ${clipboard.size}") { paste() }, params(0, WRAP, 2f))
+                paste.addView(textAction("Pegar ${clipboard.size}") { paste() }, params(0, WRAP, 2f))
+                bar.addView(paste, params(MATCH, WRAP))
             }
         }
         bar.visibility = if (bar.childCount == 0) View.GONE else View.VISIBLE
-    }
-
-    private fun action(text: String, run: (View) -> Unit): TextView {
-        val view = label(text, 13f, R.color.accent, true)
-        view.gravity = 17
-        view.background = pressable(0, 16)
-        view.setPadding(dp(4), dp(14), dp(4), dp(14))
-        view.setOnClickListener { run(it) }
-        return view
     }
 
     private fun hold(cut: Boolean) {
@@ -598,14 +612,11 @@ class MainActivity : Activity() {
             adapter.notifyDataSetChanged()
             updateSelection()
         })
-        if (screen == Screen.FOLDER) options.add("Comprimir en ZIP" to { compress(selection) })
         if (single != null) {
             options.add("Renombrar" to { rename(single) })
             options.add("Detalles" to { details(single) })
             if (single.isDirectory) options.add("Favorito" to { toggleFavorite(single) })
-            if (single.isFile && single.extension.equals("zip", true)) {
-                options.add("Extraer aquí" to { extract(single) })
-            }
+            if (single.isFile) options.add("Abrir como texto" to { edit(single) })
         }
         options.add("Quitar selección" to {
             adapter.selected.clear()
@@ -646,7 +657,7 @@ class MainActivity : Activity() {
     }
 
     private fun homeMenu(anchor: View) {
-        popup(anchor, listOf("Buscar actualizaciones" to { checkUpdate() }, "Acerca de" to { about() }))
+        popup(anchor, listOf("Tema" to { chooseTheme() }, "Buscar actualizaciones" to { checkUpdate() }, "Acerca de" to { about() }))
     }
 
     private fun chooseSort() {
@@ -849,9 +860,5 @@ class MainActivity : Activity() {
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onBackPressed() {
         if (screen == Screen.HOME) super.onBackPressed() else goBack()
-    }
-
-    private fun toast(text: String) {
-        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
     }
 }
