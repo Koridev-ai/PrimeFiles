@@ -1,0 +1,271 @@
+package com.neykoor.files
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import android.widget.VideoView
+import java.io.File
+import java.util.concurrent.Executors
+
+class GalleryActivity : BaseActivity() {
+
+    private class Media(val name: String, val path: String)
+
+    companion object {
+        private var queue: List<String> = emptyList()
+
+        fun isMedia(name: String): Boolean =
+            FileOps.kindOfName(name).let { it == Kind.IMAGE || it == Kind.VIDEO }
+
+        fun open(context: Context, file: File, siblings: List<File>) {
+            queue = siblings.filter { it.isFile && isMedia(it.name) }.map { it.path }
+            context.startActivity(Intent(context, GalleryActivity::class.java).putExtra("path", file.path))
+        }
+
+        fun openInZip(context: Context, archive: File, folder: String, entry: String) {
+            context.startActivity(
+                Intent(context, GalleryActivity::class.java)
+                    .putExtra("archive", archive.path)
+                    .putExtra("folder", folder)
+                    .putExtra("path", entry)
+            )
+        }
+    }
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val loaded = HashMap<Int, Drawable>()
+    private val files = HashMap<Int, File>()
+    private var media: List<Media> = emptyList()
+    private var archive: File? = null
+    private var index = 0
+    private var video: VideoView? = null
+    private lateinit var pager: SwipePager
+    private lateinit var title: TextView
+    private lateinit var counter: TextView
+    private lateinit var play: ImageView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val start = intent.getStringExtra("path") ?: return finish()
+        archive = intent.getStringExtra("archive")?.let { File(it) }
+
+        val page = column()
+        val toolbar = row()
+        toolbar.setPadding(dp(6), dp(8), dp(6), dp(4))
+        toolbar.addView(iconButton(R.drawable.ic_back, "Atrás") { finish() })
+        val texts = column()
+        texts.setPadding(dp(8), 0, dp(8), 0)
+        title = label("", 16f, R.color.text, true)
+        counter = label("", 12f, R.color.muted)
+        texts.addView(title)
+        texts.addView(counter)
+        toolbar.addView(texts, params(0, WRAP, 1f))
+        toolbar.addView(textAction("Abrir con") { openOutside() })
+        page.addView(toolbar)
+
+        val stage = FrameLayout(this)
+        pager = SwipePager(this)
+        pager.canMove = { index + it in media.indices }
+        pager.onMoveStart = { stopVideo() }
+        pager.onMoved = {
+            index += it
+            bind()
+        }
+        pager.onTap = { toggleVideo() }
+        stage.addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
+        play = ImageView(this)
+        play.setImageResource(android.R.drawable.ic_media_play)
+        play.background = rounded(0x99000000.toInt(), 36)
+        play.visibility = View.GONE
+        val center = FrameLayout.LayoutParams(dp(72), dp(72))
+        center.gravity = Gravity.CENTER
+        stage.addView(play, center)
+        page.addView(stage, params(MATCH, 0, 1f))
+        root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
+        load(start, savedInstanceState?.getInt("index"))
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("index", index)
+    }
+
+    private fun load(start: String, restored: Int?) {
+        worker.execute {
+            val result = runCatching { collect(start) }.getOrDefault(emptyList())
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (result.isEmpty()) {
+                    toast("No se pudo abrir")
+                    finish()
+                    return@runOnUiThread
+                }
+                media = result
+                index = (restored ?: result.indexOfFirst { it.path == start }).coerceIn(0, result.lastIndex)
+                pager.post { bind() }
+            }
+        }
+    }
+
+    private fun collect(start: String): List<Media> {
+        val zip = archive
+        if (zip != null) {
+            val cache = File(cacheDir, "preview/gallery")
+            if (cache.exists()) FileOps.delete(cache)
+            val folder = intent.getStringExtra("folder").orEmpty()
+            return FileOps.zipChildren(FileOps.zipItems(zip), folder)
+                .filter { !it.isDirectory && isMedia(it.name) }
+                .map { Media(it.name, it.path) }
+        }
+        val paths = if (start in queue) {
+            queue
+        } else {
+            val parent = File(start).parentFile ?: return emptyList()
+            FileOps.list(parent, Sort.NAME, false).orEmpty()
+                .filter { it.isFile && isMedia(it.name) }
+                .map { it.path }
+        }
+        return paths.map { File(it) }.filter { it.isFile }.map { Media(it.name, it.path) }
+    }
+
+    private fun bind() {
+        if (media.isEmpty()) return
+        val item = media[index]
+        title.text = item.name
+        counter.text = "${index + 1} / ${media.size}"
+        play.visibility = if (FileOps.kindOfName(item.name) == Kind.VIDEO) View.VISIBLE else View.GONE
+        loaded.keys.retainAll(setOf(index - 1, index, index + 1))
+        pager.pages.forEachIndexed { slot, view ->
+            val position = index + slot - 1
+            val drawable = loaded[position]
+            view.setImageDrawable(drawable)
+            (drawable as? Animatable)?.start()
+        }
+        pager.place()
+        listOf(index, index + 1, index - 1)
+            .filter { it in media.indices && it !in loaded }
+            .forEach { request(it) }
+    }
+
+    private fun request(position: Int) {
+        val item = media[position]
+        val width = pager.width
+        val height = pager.height
+        worker.execute {
+            if (position !in index - 1..index + 1) return@execute
+            val file = runCatching { fileOf(position, item) }.getOrNull()
+            val drawable = file?.let { runCatching { decode(it, width, height) }.getOrNull() }
+            runOnUiThread {
+                if (isDestroyed || file == null) return@runOnUiThread
+                files[position] = file
+                val slot = position - index + 1
+                if (drawable == null || slot !in 0..2) return@runOnUiThread
+                loaded[position] = drawable
+                pager.pages[slot].setImageDrawable(drawable)
+                (drawable as? Animatable)?.start()
+            }
+        }
+    }
+
+    private fun fileOf(position: Int, item: Media): File {
+        val zip = archive ?: return File(item.path)
+        val extension = item.name.substringAfterLast('.', "")
+        val target = File(cacheDir, "preview/gallery/$position.$extension")
+        if (!target.exists()) FileOps.extractEntry(zip, item.path, target)
+        return target
+    }
+
+    private fun decode(file: File, width: Int, height: Int): Drawable? {
+        val side = maxOf(width, height, 1)
+        if (FileOps.kindOfName(file.name) == Kind.VIDEO) {
+            val retriever = MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(file.path)
+                retriever.frameAtTime?.let { BitmapDrawable(resources, it) }
+            } finally {
+                retriever.release()
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                val largest = maxOf(info.size.width, info.size.height)
+                decoder.setTargetSampleSize(maxOf(1, (largest + side - 1) / side))
+            }
+        }
+        val options = BitmapFactory.Options()
+        options.inJustDecodeBounds = true
+        BitmapFactory.decodeFile(file.path, options)
+        options.inSampleSize = maxOf(1, (maxOf(options.outWidth, options.outHeight) + side - 1) / side)
+        options.inJustDecodeBounds = false
+        return BitmapFactory.decodeFile(file.path, options)?.let { BitmapDrawable(resources, it) }
+    }
+
+    private fun toggleVideo() {
+        val playing = video
+        if (playing != null) {
+            if (playing.isPlaying) {
+                playing.pause()
+                play.visibility = View.VISIBLE
+            } else {
+                playing.start()
+                play.visibility = View.GONE
+            }
+            return
+        }
+        val file = files[index] ?: return
+        if (FileOps.kindOfName(file.name) != Kind.VIDEO) return
+        val view = VideoView(this)
+        val layout = FrameLayout.LayoutParams(MATCH, MATCH)
+        layout.gravity = Gravity.CENTER
+        pager.addView(view, layout)
+        video = view
+        view.setOnCompletionListener { play.visibility = View.VISIBLE }
+        view.setOnErrorListener { _, _, _ ->
+            stopVideo()
+            toast("No se puede reproducir aquí")
+            true
+        }
+        view.setVideoPath(file.path)
+        view.start()
+        play.visibility = View.GONE
+    }
+
+    private fun stopVideo() {
+        val playing = video ?: return
+        playing.stopPlayback()
+        pager.removeView(playing)
+        video = null
+        play.visibility = View.VISIBLE
+    }
+
+    private fun openOutside() {
+        val file = files[index] ?: return
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(FileShareProvider.uriFor(this, file), FileShareProvider.mimeOf(file))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(view, "Abrir con")) }
+            .onFailure { toast("No hay ninguna app para abrirlo") }
+    }
+
+    override fun onPause() {
+        stopVideo()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+}
