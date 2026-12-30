@@ -18,6 +18,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -633,6 +634,66 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    private fun chooseDestination(sources: List<File>) {
+        val storage = volumes()
+        var current: File? = folder?.takeIf { screen == Screen.FOLDER } ?: storage.first().root
+        var entries: List<Pair<String, File?>> = emptyList()
+        val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
+        val path = label("", 12f, R.color.muted)
+        path.setPadding(dp(20), dp(8), dp(20), dp(8))
+        val view = ListView(this)
+        view.adapter = adapter
+        val content = column()
+        content.addView(path, params(MATCH, WRAP))
+        content.addView(view, params(MATCH, resources.displayMetrics.heightPixels / 2))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Mover a")
+            .setView(content)
+            .setPositiveButton("Mover aquí") { _, _ -> current?.let { moveTo(sources, it) } }
+            .setNegativeButton("Cancelar", null)
+            .setNeutralButton("Nueva carpeta", null)
+            .create()
+
+        fun show(target: File?) {
+            current = target
+            val result = ArrayList<Pair<String, File?>>()
+            if (target == null) {
+                storage.forEach { result.add(it.name to it.root) }
+            } else {
+                val atRoot = storage.any { it.root.path == target.path }
+                if (!atRoot) result.add("↑ Subir" to target.parentFile)
+                else if (storage.size > 1) result.add("↑ Almacenamientos" to null)
+                FileOps.list(target, Sort.NAME, prefs.getBoolean("hidden", false)).orEmpty()
+                    .filter { it.isDirectory && it !in sources }
+                    .forEach { result.add("📁 ${it.name}" to it) }
+            }
+            entries = result
+            adapter.clear()
+            adapter.addAll(result.map { it.first })
+            path.text = target?.path ?: "Elige un almacenamiento"
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = target != null
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = target != null
+        }
+
+        view.setOnItemClickListener { _, _, position, _ -> show(entries[position].second) }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val parent = current ?: return@setOnClickListener
+            prompt("Nueva carpeta", "") { name ->
+                val target = File(parent, name)
+                if (FileOps.isValidName(name) && !target.exists() && target.mkdir()) show(target)
+                else toast("No se pudo crear: revisa el nombre")
+            }
+        }
+        show(current)
+    }
+
+    private fun moveTo(sources: List<File>, target: File) {
+        runTask("Moviendo", { cancelled -> sources.forEach { FileOps.move(it, target, cancelled) } }) {
+            adapter.selected.clear()
+        }
+    }
+
     private fun selectAll() {
         adapter.selected.addAll(adapter.files)
         adapter.notifyDataSetChanged()
@@ -667,6 +728,7 @@ class MainActivity : BaseActivity() {
         val single = selection.singleOrNull()
         val options = ArrayList<MenuEntry>()
         options.add(MenuEntry(Glyph.SHARE, "Compartir") { share() })
+        options.add(MenuEntry(Glyph.MOVE, "Mover a") { chooseDestination(selection) })
         if (single != null && single.isDirectory) {
             options.add(MenuEntry(Glyph.STAR, "Favorito") { toggleFavorite(single) })
         }
