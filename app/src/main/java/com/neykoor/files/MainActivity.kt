@@ -16,13 +16,16 @@ import android.os.storage.StorageManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -62,6 +65,9 @@ class MainActivity : BaseActivity() {
     private var titleView: TextView? = null
     private var emptyView: TextView? = null
     private var bottomBar: LinearLayout? = null
+    private var backView: ImageView? = null
+    private var selectAllView: ImageView? = null
+    private var toolViews: List<View> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,6 +153,9 @@ class MainActivity : BaseActivity() {
         titleView = null
         emptyView = null
         bottomBar = null
+        backView = null
+        selectAllView = null
+        toolViews = emptyList()
         when {
             !hasAccess() -> renderPermission()
             screen == Screen.HOME -> renderHome()
@@ -349,7 +358,11 @@ class MainActivity : BaseActivity() {
 
         val toolbar = row()
         toolbar.setPadding(dp(6), dp(8), dp(6), dp(4))
-        toolbar.addView(iconButton(R.drawable.ic_back, "Atrás") { goBack() })
+        val back = iconButton(R.drawable.ic_back, "Atrás") {
+            if (adapter.selected.isEmpty()) goBack() else clearSelection()
+        }
+        backView = back
+        toolbar.addView(back)
         val title = label("", 19f, R.color.text, true)
         title.setPadding(dp(8), 0, dp(8), 0)
         titleView = title
@@ -360,6 +373,12 @@ class MainActivity : BaseActivity() {
             toolbar.addView(iconButton(R.drawable.ic_add, "Crear") { createMenu(it) })
         }
         toolbar.addView(iconButton(R.drawable.ic_more, "Más") { listMenu(it) })
+        toolViews = (2 until toolbar.childCount).map { toolbar.getChildAt(it) }
+        val selectAll = iconButton(R.drawable.ic_add, "Seleccionar todo") { selectAll() }
+        selectAll.imageTintList = null
+        selectAll.setImageDrawable(GlyphDrawable(Glyph.SELECT_ALL, getColor(R.color.text)))
+        selectAllView = selectAll
+        toolbar.addView(selectAll)
         page.addView(toolbar)
 
         if (screen == Screen.FOLDER) page.addView(breadcrumbs())
@@ -504,32 +523,41 @@ class MainActivity : BaseActivity() {
     private fun updateSelection() {
         val selection = adapter.selected
         titleView?.text = when {
-            selection.isNotEmpty() -> "${selection.size} seleccionados"
+            selection.isNotEmpty() -> "${selection.size}/${adapter.files.size}"
             screen == Screen.RESULTS -> resultsTitle
             folder?.path == volumeRoot?.path -> "Archivos"
             else -> folder?.name.orEmpty()
         }
+        val selecting = selection.isNotEmpty()
+        backView?.let {
+            if (selecting) {
+                it.imageTintList = null
+                it.setImageDrawable(GlyphDrawable(Glyph.CLOSE, getColor(R.color.text)))
+                it.contentDescription = "Quitar selección"
+            } else {
+                it.imageTintList = ColorStateList.valueOf(getColor(R.color.text))
+                it.setImageResource(R.drawable.ic_back)
+                it.contentDescription = "Atrás"
+            }
+        }
+        selectAllView?.visibility = if (selecting) View.VISIBLE else View.GONE
+        toolViews.forEach { it.visibility = if (selecting) View.GONE else View.VISIBLE }
         val bar = bottomBar ?: return
         bar.removeAllViews()
         bar.orientation = LinearLayout.VERTICAL
         when {
             selection.isNotEmpty() -> {
                 val main = row()
-                main.addView(textAction("Copiar") { hold(false) }, params(0, WRAP, 1f))
-                main.addView(textAction("Cortar") { hold(true) }, params(0, WRAP, 1f))
-                main.addView(textAction("Eliminar") { confirmDelete() }, params(0, WRAP, 1f))
-                main.addView(textAction("Compartir") { share() }, params(0, WRAP, 1f))
-                main.addView(textAction("Más") { selectionMenu(it) }, params(0, WRAP, 1f))
-                val zip = row()
-                if (screen == Screen.FOLDER) {
-                    zip.addView(textAction("Crear ZIP") { compress(adapter.selected.toList()) }, params(0, WRAP, 1f))
-                }
-                val archive = selection.singleOrNull()?.takeIf { isZip(it) }
-                if (archive != null) {
-                    zip.addView(textAction("Ver ZIP") { viewZip(archive) }, params(0, WRAP, 1f))
-                    zip.addView(textAction("Extraer aquí") { extract(archive) }, params(0, WRAP, 1f))
-                }
-                if (zip.childCount > 0) bar.addView(zip, params(MATCH, WRAP))
+                val single = selection.singleOrNull()
+                fun add(view: View) = main.addView(view, params(0, WRAP, 1f))
+                add(barAction(Glyph.COPY, "Copiar") { hold(false) })
+                add(barAction(Glyph.CUT, "Cortar") { hold(true) })
+                add(barAction(Glyph.DELETE, "Eliminar") { confirmDelete() })
+                val renameView = barAction(Glyph.RENAME, "Renombrar") { single?.let { file -> rename(file) } }
+                renameView.isEnabled = single != null
+                renameView.alpha = if (single != null) 1f else 0.35f
+                add(renameView)
+                add(barAction(Glyph.MORE, "Más") { selectionMenu(it) })
                 bar.addView(main, params(MATCH, WRAP))
             }
             clipboard.isNotEmpty() && screen == Screen.FOLDER -> {
@@ -605,27 +633,92 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    private fun selectAll() {
+        adapter.selected.addAll(adapter.files)
+        adapter.notifyDataSetChanged()
+        updateSelection()
+    }
+
+    private fun clearSelection() {
+        adapter.selected.clear()
+        adapter.notifyDataSetChanged()
+        updateSelection()
+    }
+
+    private fun barAction(glyph: Glyph, text: String, run: (View) -> Unit): View {
+        val box = column()
+        box.gravity = Gravity.CENTER_HORIZONTAL
+        box.background = pressable(0, 16)
+        box.setPadding(0, dp(8), 0, dp(8))
+        val icon = ImageView(this)
+        icon.setImageDrawable(GlyphDrawable(glyph, getColor(R.color.muted)))
+        box.addView(icon, params(dp(24), dp(24)))
+        val name = label(text, 12f, R.color.muted)
+        name.setPadding(0, dp(4), 0, 0)
+        box.addView(name, params(WRAP, WRAP))
+        box.setOnClickListener { run(it) }
+        return box
+    }
+
+    private class MenuEntry(val glyph: Glyph, val text: String, val run: () -> Unit)
+
     private fun selectionMenu(anchor: View) {
         val selection = adapter.selected.toList()
         val single = selection.singleOrNull()
-        val options = ArrayList<Pair<String, () -> Unit>>()
-        options.add("Seleccionar todo" to {
-            adapter.selected.addAll(adapter.files)
-            adapter.notifyDataSetChanged()
-            updateSelection()
-        })
-        if (single != null) {
-            options.add("Renombrar" to { rename(single) })
-            options.add("Detalles" to { details(single) })
-            if (single.isDirectory) options.add("Favorito" to { toggleFavorite(single) })
-            if (single.isFile) options.add("Abrir como texto" to { edit(single) })
+        val options = ArrayList<MenuEntry>()
+        options.add(MenuEntry(Glyph.SHARE, "Compartir") { share() })
+        if (single != null && single.isDirectory) {
+            options.add(MenuEntry(Glyph.STAR, "Favorito") { toggleFavorite(single) })
         }
-        options.add("Quitar selección" to {
-            adapter.selected.clear()
-            adapter.notifyDataSetChanged()
-            updateSelection()
-        })
-        popup(anchor, options)
+        if (screen == Screen.FOLDER) {
+            options.add(MenuEntry(Glyph.COMPRESS, "Crear ZIP") { compress(selection) })
+        }
+        if (single != null && isZip(single)) {
+            options.add(MenuEntry(Glyph.EXTRACT, "Extraer aquí") { extract(single) })
+            options.add(MenuEntry(Glyph.OPEN, "Ver ZIP") { viewZip(single) })
+        }
+        if (single != null && single.isFile) {
+            options.add(MenuEntry(Glyph.TEXT, "Abrir como texto") { edit(single) })
+        }
+        if (single != null) {
+            options.add(MenuEntry(Glyph.INFO, "Propiedades") { details(single) })
+        }
+        iconPopup(anchor, options)
+    }
+
+    private fun iconPopup(anchor: View, options: List<MenuEntry>) {
+        val content = column()
+        content.setPadding(0, dp(6), 0, dp(6))
+        val scroll = ScrollView(this)
+        scroll.addView(content)
+        val window = PopupWindow(scroll, dp(230), WRAP, true)
+        options.forEach { option ->
+            val line = row()
+            line.background = pressable(0, 0)
+            line.setPadding(dp(16), dp(13), dp(16), dp(13))
+            val icon = ImageView(this)
+            icon.setImageDrawable(GlyphDrawable(option.glyph, getColor(R.color.muted)))
+            line.addView(icon, params(dp(22), dp(22)))
+            val name = label(option.text, 15f, R.color.text)
+            name.setPadding(dp(16), 0, 0, 0)
+            line.addView(name, params(0, WRAP, 1f))
+            line.setOnClickListener {
+                window.dismiss()
+                option.run()
+            }
+            content.addView(line, params(MATCH, WRAP))
+        }
+        window.setBackgroundDrawable(rounded(getColor(R.color.card), 10))
+        window.elevation = dp(8).toFloat()
+        scroll.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(230), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val position = IntArray(2)
+        anchor.getLocationInWindow(position)
+        val height = minOf(scroll.measuredHeight, position[1])
+        window.height = height
+        window.showAtLocation(anchor, Gravity.NO_GRAVITY, position[0] + anchor.width - dp(230), position[1] - height)
     }
 
     private fun popup(anchor: View, options: List<Pair<String, () -> Unit>>) {
