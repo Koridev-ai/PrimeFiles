@@ -67,5 +67,6 @@ android {
 }
 
 dependencies {
+    implementation("com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03")
     testImplementation("junit:junit:4.13.2")
 }
