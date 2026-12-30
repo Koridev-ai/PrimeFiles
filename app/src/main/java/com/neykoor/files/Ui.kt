@@ -91,3 +91,34 @@ fun Kind.tint(): Int = when (this) {
     Kind.ARCHIVE -> 0xFFD97706.toInt()
     Kind.OTHER -> 0xFF8489A6.toInt()
 }
+
+class FileRow(val view: View, val card: View, val icon: ImageView, val name: TextView, val info: TextView)
+
+fun Context.fileRow(): FileRow {
+    val card = row()
+    card.setPadding(dp(12), dp(10), dp(12), dp(10))
+    val icon = badge(R.drawable.ic_file, Kind.OTHER.tint(), 44)
+    val texts = column()
+    texts.setPadding(dp(14), 0, 0, 0)
+    val name = label("", 15f, R.color.text, true)
+    val info = label("", 12f, R.color.muted)
+    texts.addView(name)
+    texts.addView(info)
+    card.addView(icon)
+    card.addView(texts, params(0, WRAP, 1f))
+    val wrapper = column()
+    wrapper.setPadding(dp(12), dp(3), dp(12), dp(3))
+    wrapper.addView(card, params(MATCH, WRAP))
+    val result = FileRow(wrapper, card, icon, name, info)
+    wrapper.tag = result
+    return result
+}
+
+fun Context.textAction(text: String, run: (View) -> Unit): TextView {
+    val view = label(text, 13f, R.color.accent, true)
+    view.gravity = 17
+    view.background = pressable(0, 16)
+    view.setPadding(dp(4), dp(14), dp(4), dp(14))
+    view.setOnClickListener { run(it) }
+    return view
+}
