@@ -28,7 +28,8 @@ Neykoor Files reúne el almacenamiento de tu teléfono en una sola pantalla: cu�
 - Copiar, cortar, pegar, renombrar y eliminar
 - Selección múltiple y compartir
 - Crear carpetas y archivos
-- Comprimir y extraer ZIP
+- Comprimir en ZIP, ver su contenido y extraer todo o solo una parte
+- Editor de texto con guardar, deshacer y buscar
 
 ### Navegación
 
@@ -39,7 +40,7 @@ Neykoor Files reúne el almacenamiento de tu teléfono en una sola pantalla: cu�
 
 ## Diseño
 
-Interfaz en español, con tarjetas redondeadas, un color para cada tipo de archivo y tema claro u oscuro según el sistema.
+Interfaz en español, con tarjetas redondeadas, un color para cada tipo de archivo y tema claro, oscuro o según el sistema.
 
 ## Seguridad de tus archivos
 
