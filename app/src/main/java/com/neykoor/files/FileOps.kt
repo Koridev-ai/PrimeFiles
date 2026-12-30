@@ -245,6 +245,22 @@ object FileOps {
         )
     }
 
+    fun extractEntry(archive: File, path: String, target: File) {
+        target.parentFile?.mkdirs()
+        val partial = File(target.path + ".parte")
+        try {
+            openZip(archive).use { zip ->
+                val entry = zip.getEntry(path) ?: throw IOException("No está en el ZIP")
+                zip.getInputStream(entry).use { input ->
+                    partial.outputStream().use { pump(input, it) { false } }
+                }
+            }
+            if (!partial.renameTo(target)) throw IOException("No se pudo extraer")
+        } finally {
+            partial.delete()
+        }
+    }
+
     fun unzip(
         archive: File,
         targetDir: File,
