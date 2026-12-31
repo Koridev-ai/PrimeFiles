@@ -69,6 +69,9 @@ class MainActivity : BaseActivity() {
     private var backView: ImageView? = null
     private var selectAllView: ImageView? = null
     private var toolViews: List<View> = emptyList()
+    private val positions = HashMap<String, Pair<Int, Int>>()
+    private var shownKey: String? = null
+    private var restorePending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -149,6 +152,7 @@ class MainActivity : BaseActivity() {
 
     private fun render() {
         scanFlag.set(true)
+        savePosition()
         root.removeAllViews()
         list = null
         titleView = null
@@ -157,11 +161,23 @@ class MainActivity : BaseActivity() {
         backView = null
         selectAllView = null
         toolViews = emptyList()
+        val access = hasAccess()
+        if (!access || screen == Screen.HOME) shownKey = null
         when {
-            !hasAccess() -> renderPermission()
+            !access -> renderPermission()
             screen == Screen.HOME -> renderHome()
             else -> renderList()
         }
+    }
+
+    private fun locationKey(): String =
+        if (screen == Screen.FOLDER) "folder:${folder?.path}" else "results:$resultsTitle"
+
+    private fun savePosition() {
+        val view = list ?: return
+        val key = shownKey ?: return
+        if (restorePending || view.childCount == 0) return
+        positions[key] = view.firstVisiblePosition to view.getChildAt(0).top
     }
 
     private fun renderPermission() {
@@ -337,6 +353,8 @@ class MainActivity : BaseActivity() {
     }
 
     private fun openFolder(target: File, base: File) {
+        val returning = folder?.path?.startsWith(target.path + "/") == true
+        if (!returning) positions.remove("folder:${target.path}")
         adapter.selected.clear()
         folder = target
         volumeRoot = base
@@ -350,6 +368,8 @@ class MainActivity : BaseActivity() {
         resultsRoot = base
         resultsRecent = recent
         resultsQuery = query
+        positions.remove("results:$title")
+        shownKey = null
         screen = Screen.RESULTS
         render()
     }
@@ -412,7 +432,10 @@ class MainActivity : BaseActivity() {
         page.addView(bar, params(MATCH, WRAP))
 
         root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
-        adapter.submit(emptyList())
+        val key = locationKey()
+        if (key != shownKey) adapter.submit(emptyList())
+        shownKey = key
+        restorePending = true
         updateSelection()
         load()
     }
@@ -453,15 +476,14 @@ class MainActivity : BaseActivity() {
         val query = resultsQuery
         val recent = resultsRecent
         emptyView?.text = "Cargando…"
-        emptyView?.visibility = View.VISIBLE
+        emptyView?.visibility = if (adapter.files.isEmpty()) View.VISIBLE else View.GONE
         scanner.execute {
             val files: List<File>? = runCatching {
                 if (mode == Screen.FOLDER && target != null) {
                     FileOps.list(target, sort, hidden)
                 } else if (base != null && query != null) {
-                    val found = FileOps.walk(base, { flag.get() }, if (recent) 5000 else 2000, query)
-                    if (recent) found.sortedByDescending { it.lastModified() }.take(200)
-                    else found.sortedByDescending { it.lastModified() }
+                    val found = FileOps.newestFirst(FileOps.walk(base, { flag.get() }, Int.MAX_VALUE, query))
+                    if (recent) found.take(200) else found
                 } else {
                     emptyList()
                 }
@@ -469,6 +491,10 @@ class MainActivity : BaseActivity() {
             runOnUiThread {
                 if (flag.get() || isDestroyed) return@runOnUiThread
                 adapter.submit(files.orEmpty())
+                if (restorePending) {
+                    positions[locationKey()]?.let { (index, top) -> list?.setSelectionFromTop(index, top) }
+                    restorePending = false
+                }
                 emptyView?.text = when {
                     files == null -> "Android no permite abrir esta carpeta"
                     files.isEmpty() -> "No hay nada aquí"
@@ -871,8 +897,7 @@ class MainActivity : BaseActivity() {
 
     private fun rename(file: File) {
         prompt("Renombrar", file.name) { name ->
-            val target = File(file.parentFile, name)
-            val ok = FileOps.isValidName(name) && !target.exists() && file.renameTo(target)
+            val ok = FileOps.rename(file, name)
             if (!ok) toast("No se pudo renombrar")
             adapter.selected.clear()
             render()
