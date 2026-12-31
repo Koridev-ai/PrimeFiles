@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.ImageView
+import android.widget.TextView
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,6 +32,9 @@ class FilesAdapter(private val context: Context) : BaseAdapter() {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    private val counter = Executors.newSingleThreadExecutor()
+    private val counts = LruCache<String, String>(2000)
+
     fun submit(values: List<File>) {
         files = values
         selected.retainAll(values.toSet())
@@ -44,6 +48,7 @@ class FilesAdapter(private val context: Context) : BaseAdapter() {
 
     fun close() {
         loader.shutdownNow()
+        counter.shutdownNow()
     }
 
     override fun getCount(): Int = files.size
@@ -60,7 +65,7 @@ class FilesAdapter(private val context: Context) : BaseAdapter() {
         val chosen = file in selected
 
         holder.name.text = file.name
-        holder.info.text = describe(file, kind)
+        showInfo(holder.info, file, kind)
         holder.card.background = context.pressable(
             context.getColor(if (chosen) R.color.accent_soft else R.color.card), 18
         )
@@ -69,15 +74,30 @@ class FilesAdapter(private val context: Context) : BaseAdapter() {
         return view
     }
 
-    private fun describe(file: File, kind: Kind): String {
-        val date = dates.format(Date(file.lastModified()))
-        val detail = if (kind == Kind.FOLDER) {
-            val count = file.list()?.size
-            if (count == null) "Carpeta" else if (count == 1) "1 elemento" else "$count elementos"
-        } else {
-            FileOps.readableSize(file.length())
+    private fun showInfo(view: TextView, file: File, kind: Kind) {
+        val modified = file.lastModified()
+        val suffix = if (showPath) file.parent.orEmpty() else dates.format(Date(modified))
+        if (kind != Kind.FOLDER) {
+            view.tag = null
+            view.text = "${FileOps.readableSize(file.length())} · $suffix"
+            return
         }
-        return if (showPath) "$detail · ${file.parent}" else "$detail · $date"
+        val key = "${file.absolutePath}:$modified"
+        view.tag = key
+        val cached = counts.get(key)
+        view.text = "${cached ?: "Carpeta"} · $suffix"
+        if (cached != null) return
+        counter.execute {
+            if (view.tag != key) return@execute
+            val count = file.list()?.size
+            val detail = when (count) {
+                null -> "Carpeta"
+                1 -> "1 elemento"
+                else -> "$count elementos"
+            }
+            counts.put(key, detail)
+            view.post { if (view.tag == key) view.text = "$detail · $suffix" }
+        }
     }
 
     private fun showIcon(view: ImageView, file: File, kind: Kind) {
