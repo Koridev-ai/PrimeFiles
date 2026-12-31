@@ -956,9 +956,11 @@ class MainActivity : BaseActivity() {
 
     private fun extract(archive: File) {
         val parent = archive.parentFile ?: return
-        startTask("Extrayendo", "unzip") { progress, cancelled ->
-            FileOps.unzip(archive, parent, cancelled, progress = progress)
-            null
+        unlock(archive) {
+            startTask("Extrayendo", "unzip") { progress, cancelled ->
+                FileOps.unzip(archive, parent, cancelled, progress = progress)
+                null
+            }
         }
     }
 
