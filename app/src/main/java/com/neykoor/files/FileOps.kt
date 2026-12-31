@@ -23,6 +23,8 @@ enum class Kind { FOLDER, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER }
 
 enum class Sort(val label: String) { NAME("Nombre"), DATE("Fecha"), SIZE("Tamaño"), TYPE("Tipo") }
 
+enum class Conflict { REPLACE, SKIP, KEEP }
+
 object FileOps {
 
     private val images = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic")
@@ -150,13 +152,41 @@ object FileOps {
         if (!file.delete()) throw IOException("No se pudo eliminar ${file.name}")
     }
 
-    fun copy(source: File, targetDir: File, cancelled: () -> Boolean = { false }): File {
+    fun conflicts(sources: List<File>, targetDir: File): List<File> {
+        val destination = targetDir.canonicalFile
+        return sources.filter {
+            it.parentFile?.canonicalFile != destination && File(targetDir, it.name).exists()
+        }
+    }
+
+    fun copy(
+        source: File,
+        targetDir: File,
+        conflict: Conflict = Conflict.KEEP,
+        progress: Progress? = null,
+        cancelled: () -> Boolean = { false }
+    ): File {
         if (source.isDirectory && isInside(targetDir, source)) {
             throw IOException("No puedes copiar una carpeta dentro de sí misma")
         }
+        val existing = File(targetDir, source.name)
+        val clash = existing.exists() && source.parentFile?.canonicalFile != targetDir.canonicalFile
+        if (clash && conflict == Conflict.SKIP) return existing
+        if (clash && conflict == Conflict.REPLACE && !isInside(source, existing)) {
+            if (source.isDirectory && existing.isDirectory) {
+                val children = source.listFiles() ?: throw IOException("Sin acceso a ${source.name}")
+                children.filterNot { isLink(it) }
+                    .forEach { copy(it, existing, conflict, progress, cancelled) }
+                return existing
+            }
+            if (!source.isDirectory && !existing.isDirectory) {
+                replace(source, existing, progress, cancelled)
+                return existing
+            }
+        }
         val target = unique(targetDir, source.name)
         try {
-            copyTree(source, target, cancelled)
+            copyTree(source, target, progress, cancelled)
         } catch (error: Exception) {
             if (target.exists()) runCatching { delete(target) }
             throw error
@@ -164,47 +194,93 @@ object FileOps {
         return target
     }
 
-    fun move(source: File, targetDir: File, cancelled: () -> Boolean = { false }): File {
+    fun move(
+        source: File,
+        targetDir: File,
+        conflict: Conflict = Conflict.KEEP,
+        progress: Progress? = null,
+        cancelled: () -> Boolean = { false }
+    ): File {
+        if (cancelled()) throw CancelledException()
         if (source.parentFile?.canonicalFile == targetDir.canonicalFile) return source
         if (source.isDirectory && isInside(targetDir, source)) {
             throw IOException("No puedes mover una carpeta dentro de sí misma")
         }
+        val existing = File(targetDir, source.name)
+        if (existing.exists() && conflict == Conflict.SKIP) return existing
+        if (existing.exists() && conflict == Conflict.REPLACE && !isInside(source, existing)) {
+            if (source.isDirectory && existing.isDirectory) {
+                val children = source.listFiles() ?: throw IOException("Sin acceso a ${source.name}")
+                children.forEach { move(it, existing, conflict, progress, cancelled) }
+                source.delete()
+                return existing
+            }
+            if (!source.isDirectory && !existing.isDirectory) {
+                if (!source.renameTo(existing)) {
+                    replace(source, existing, progress, cancelled)
+                    delete(source)
+                }
+                return existing
+            }
+        }
         val target = unique(targetDir, source.name)
         if (source.renameTo(target)) return target
-        val copied = copy(source, targetDir, cancelled)
+        val copied = copy(source, targetDir, Conflict.KEEP, progress, cancelled)
         delete(source)
         return copied
     }
 
-    private fun copyTree(source: File, target: File, cancelled: () -> Boolean) {
+    private fun replace(source: File, target: File, progress: Progress?, cancelled: () -> Boolean) {
+        val temporary = File.createTempFile(".copiando", ".tmp", target.absoluteFile.parentFile)
+        try {
+            copyTree(source, temporary, progress, cancelled)
+            if (!temporary.renameTo(target)) throw IOException("No se pudo reemplazar ${target.name}")
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun copyTree(source: File, target: File, progress: Progress?, cancelled: () -> Boolean) {
         if (cancelled()) throw CancelledException()
         if (isLink(source)) return
         if (source.isDirectory) {
             if (!target.mkdir()) throw IOException("No se pudo crear ${target.name}")
             val children = source.listFiles() ?: throw IOException("Sin acceso a ${source.name}")
-            children.forEach { copyTree(it, File(target, it.name), cancelled) }
+            children.forEach { copyTree(it, File(target, it.name), progress, cancelled) }
         } else {
+            progress?.current = source.name
             source.inputStream().use { input ->
-                target.outputStream().use { output -> pump(input, output, cancelled) }
+                target.outputStream().use { output -> pump(input, output, cancelled, progress) }
             }
             target.setLastModified(source.lastModified())
         }
     }
 
-    private fun pump(input: InputStream, output: OutputStream, cancelled: () -> Boolean) {
+    private fun pump(
+        input: InputStream,
+        output: OutputStream,
+        cancelled: () -> Boolean,
+        progress: Progress? = null
+    ) {
         val buffer = ByteArray(128 * 1024)
         while (true) {
             if (cancelled()) throw CancelledException()
             val read = input.read(buffer)
             if (read < 0) return
             output.write(buffer, 0, read)
+            if (progress != null) progress.done += read
         }
     }
 
-    fun zip(sources: List<File>, target: File, cancelled: () -> Boolean = { false }) {
+    fun zip(
+        sources: List<File>,
+        target: File,
+        progress: Progress? = null,
+        cancelled: () -> Boolean = { false }
+    ) {
         try {
             ZipOutputStream(target.outputStream().buffered()).use { output ->
-                sources.forEach { addEntry(output, it, it.name, target, cancelled) }
+                sources.forEach { addEntry(output, it, it.name, target, progress, cancelled) }
             }
         } catch (error: Exception) {
             target.delete()
@@ -217,6 +293,7 @@ object FileOps {
         file: File,
         path: String,
         target: File,
+        progress: Progress?,
         cancelled: () -> Boolean
     ) {
         if (cancelled()) throw CancelledException()
@@ -225,10 +302,11 @@ object FileOps {
             output.putNextEntry(ZipEntry("$path/"))
             output.closeEntry()
             val children = file.listFiles() ?: throw IOException("Sin acceso a ${file.name}")
-            children.forEach { addEntry(output, it, "$path/${it.name}", target, cancelled) }
+            children.forEach { addEntry(output, it, "$path/${it.name}", target, progress, cancelled) }
         } else {
             output.putNextEntry(ZipEntry(path))
-            file.inputStream().use { pump(it, output, cancelled) }
+            progress?.current = file.name
+            file.inputStream().use { pump(it, output, cancelled, progress) }
             output.closeEntry()
         }
     }
@@ -277,7 +355,7 @@ object FileOps {
             openZip(archive).use { zip ->
                 val entry = zip.getEntry(path) ?: throw IOException("No está en el ZIP")
                 zip.getInputStream(entry).use { input ->
-                    partial.outputStream().use { pump(input, it) { false } }
+                    partial.outputStream().use { pump(input, it, { false }) }
                 }
             }
             if (!partial.renameTo(target)) throw IOException("No se pudo extraer")
@@ -290,29 +368,32 @@ object FileOps {
         archive: File,
         targetDir: File,
         cancelled: () -> Boolean = { false },
-        only: Set<String>? = null
+        only: Set<String>? = null,
+        progress: Progress? = null
     ): File {
         val root = unique(targetDir, archive.nameWithoutExtension.ifBlank { "extraido" })
         if (!root.mkdir()) throw IOException("No se pudo crear ${root.name}")
         try {
             if (RarArchive.handles(archive)) {
-                RarArchive.extractAll(archive, root, cancelled, only)
+                RarArchive.extractAll(archive, root, cancelled, only, progress)
                 return root
             }
             openZip(archive).use { zip ->
-                for (entry in zip.entries()) {
+                val wanted = zip.entries().toList().filter { entry ->
+                    only == null || only.any { entry.name == it || (it.endsWith("/") && entry.name.startsWith(it)) }
+                }
+                progress?.total = wanted.sumOf { it.size.coerceAtLeast(0L) }
+                for (entry in wanted) {
                     if (cancelled()) throw CancelledException()
-                    if (only != null && only.none { entry.name == it || (it.endsWith("/") && entry.name.startsWith(it)) }) {
-                        continue
-                    }
                     val output = File(root, entry.name)
                     if (!isInside(output, root)) throw IOException("El ZIP contiene rutas no seguras")
                     if (entry.isDirectory) {
                         output.mkdirs()
                     } else {
                         output.parentFile?.mkdirs()
+                        progress?.current = output.name
                         zip.getInputStream(entry).use { input ->
-                            output.outputStream().use { pump(input, it, cancelled) }
+                            output.outputStream().use { pump(input, it, cancelled, progress) }
                         }
                     }
                 }
