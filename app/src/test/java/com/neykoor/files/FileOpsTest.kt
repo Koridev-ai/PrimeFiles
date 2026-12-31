@@ -175,6 +175,22 @@ class FileOpsTest {
     }
 
     @Test
+    fun detectsZipWithPassword() {
+        val source = temp.newFile("a.txt").apply { writeText("hola") }
+        val archive = File(temp.root, "a.zip")
+        FileOps.zip(listOf(source), archive)
+        assertFalse(ZipHeader.isEncrypted(archive))
+        val bytes = archive.readBytes()
+        val entry = (0..bytes.size - 4).first {
+            bytes[it] == 0x50.toByte() && bytes[it + 1] == 0x4b.toByte() &&
+                bytes[it + 2] == 1.toByte() && bytes[it + 3] == 2.toByte()
+        }
+        bytes[entry + 8] = (bytes[entry + 8].toInt() or 1).toByte()
+        archive.writeBytes(bytes)
+        assertTrue(ZipHeader.isEncrypted(archive))
+    }
+
+    @Test
     fun comparesVersions() {
         assertTrue(Updater.isNewer("1.0.10", "1.0.9"))
         assertFalse(Updater.isNewer("1.0.9", "1.0.9"))
