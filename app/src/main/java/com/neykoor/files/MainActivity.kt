@@ -54,9 +54,8 @@ class MainActivity : BaseActivity() {
     private var folder: File? = null
     private var volumeRoot: File? = null
     private var resultsTitle = ""
-    private var resultsQuery: ((File) -> Boolean)? = null
+    private var resultsSpec = ""
     private var resultsRoot: File? = null
-    private var resultsRecent = false
     private var scanFlag = AtomicBoolean(false)
 
     private var clipboard: List<File> = emptyList()
@@ -76,16 +75,34 @@ class MainActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         adapter = FilesAdapter(this)
-        savedInstanceState?.getString("folder")?.let { path ->
+        savedInstanceState?.let { restore(it) }
+    }
+
+    private fun restore(state: Bundle) {
+        state.getString("folder")?.let { path ->
             folder = File(path)
             volumeRoot = volumes().map { it.root }.firstOrNull { path.startsWith(it.path) }
             screen = Screen.FOLDER
         }
+        clipboard = state.getStringArrayList("clipboard").orEmpty().map { File(it) }
+        cutting = state.getBoolean("cutting")
+        val spec = state.getString("spec") ?: return
+        resultsSpec = spec
+        resultsTitle = state.getString("title").orEmpty()
+        resultsRoot = state.getString("base")?.let { File(it) }
+        screen = Screen.RESULTS
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (screen == Screen.FOLDER) outState.putString("folder", folder?.path)
+        if (screen != Screen.HOME) outState.putString("folder", folder?.path)
+        if (screen == Screen.RESULTS) {
+            outState.putString("spec", resultsSpec)
+            outState.putString("title", resultsTitle)
+            outState.putString("base", resultsRoot?.path)
+        }
+        outState.putStringArrayList("clipboard", ArrayList(clipboard.map { it.path }))
+        outState.putBoolean("cutting", cutting)
     }
 
     override fun onResume() {
@@ -229,9 +246,7 @@ class MainActivity : BaseActivity() {
         )
         val tiles = categories.map { (name, kind, icon) ->
             tile(name, icon, kind.tint()) {
-                showResults(name, Environment.getExternalStorageDirectory(), false) {
-                    it.isFile && FileOps.kindOfName(it.name) == kind
-                }
+                showResults(name, Environment.getExternalStorageDirectory(), "kind:${kind.name}")
             }
         } + listOf(
             tile("Descargas", R.drawable.ic_download, 0xFF0EA5E9.toInt()) {
@@ -241,10 +256,7 @@ class MainActivity : BaseActivity() {
                 )
             },
             tile("Recientes", R.drawable.ic_recent, 0xFFEF4444.toInt()) {
-                val since = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
-                showResults("Recientes", Environment.getExternalStorageDirectory(), true) {
-                    it.isFile && it.lastModified() >= since
-                }
+                showResults("Recientes", Environment.getExternalStorageDirectory(), "recent")
             }
         )
         tiles.chunked(4).forEach { group ->
@@ -362,12 +374,24 @@ class MainActivity : BaseActivity() {
         render()
     }
 
-    private fun showResults(title: String, base: File, recent: Boolean, query: (File) -> Boolean) {
+    private fun queryFor(spec: String): (File) -> Boolean {
+        val value = spec.substringAfter(':')
+        val since = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        val byKind: (File) -> Boolean = { it.isFile && FileOps.kindOfName(it.name).name == value }
+        val recent: (File) -> Boolean = { it.isFile && it.lastModified() >= since }
+        val byName: (File) -> Boolean = { it.name.contains(value, true) }
+        return when (spec.substringBefore(':')) {
+            "kind" -> byKind
+            "recent" -> recent
+            else -> byName
+        }
+    }
+
+    private fun showResults(title: String, base: File, spec: String) {
         adapter.selected.clear()
         resultsTitle = title
         resultsRoot = base
-        resultsRecent = recent
-        resultsQuery = query
+        resultsSpec = spec
         positions.remove("results:$title")
         shownKey = null
         screen = Screen.RESULTS
@@ -473,15 +497,15 @@ class MainActivity : BaseActivity() {
         val mode = screen
         val target = folder
         val base = resultsRoot
-        val query = resultsQuery
-        val recent = resultsRecent
+        val query = queryFor(resultsSpec)
+        val recent = resultsSpec == "recent"
         emptyView?.text = "Cargando…"
         emptyView?.visibility = if (adapter.files.isEmpty()) View.VISIBLE else View.GONE
         scanner.execute {
             val files: List<File>? = runCatching {
                 if (mode == Screen.FOLDER && target != null) {
                     FileOps.list(target, sort, hidden)
-                } else if (base != null && query != null) {
+                } else if (base != null) {
                     val found = FileOps.newestFirst(FileOps.walk(base, { flag.get() }, Int.MAX_VALUE, query))
                     if (recent) found.take(200) else found
                 } else {
@@ -618,6 +642,10 @@ class MainActivity : BaseActivity() {
         resolveConflicts(sources, target) { conflict ->
             startTask(if (move) "Moviendo" else "Copiando", tag) { progress, cancelled ->
                 progress.total = sources.sumOf { FileOps.sizeOf(it) }
+                if (!move) {
+                    val skipped = if (conflict == Conflict.SKIP) FileOps.conflicts(sources, target) else emptyList()
+                    FileOps.requireSpace(target, progress.total - skipped.sumOf { FileOps.sizeOf(it) })
+                }
                 sources.forEach {
                     if (move) FileOps.move(it, target, conflict, progress, cancelled)
                     else FileOps.copy(it, target, conflict, progress, cancelled)
@@ -984,7 +1012,7 @@ class MainActivity : BaseActivity() {
     private fun askSearch(base: File) {
         prompt("Buscar", "") { text ->
             if (text.isNotBlank()) {
-                showResults("Búsqueda: $text", base, false) { it.name.contains(text, true) }
+                showResults("Búsqueda: $text", base, "search:$text")
             }
         }
     }
