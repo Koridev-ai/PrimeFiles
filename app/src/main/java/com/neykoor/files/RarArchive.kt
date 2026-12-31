@@ -68,6 +68,7 @@ object RarArchive {
     ) {
         open(archive) { opened ->
             val targets = LinkedHashMap<Int, File>()
+            var needed = 0L
             for (index in 0 until opened.numberOfItems) {
                 val item = entry(opened, index)
                 if (only != null && only.none { item.path == it || (it.endsWith("/") && item.path.startsWith(it)) }) {
@@ -75,8 +76,14 @@ object RarArchive {
                 }
                 val output = File(root, item.path)
                 if (!FileOps.isInside(output, root)) throw IOException("El RAR contiene rutas no seguras")
-                if (item.isDirectory) output.mkdirs() else targets[index] = output
+                if (item.isDirectory) {
+                    output.mkdirs()
+                } else {
+                    targets[index] = output
+                    needed += item.size
+                }
             }
+            FileOps.requireSpace(root, needed)
             extract(opened, targets, cancelled, progress)
         }
     }
