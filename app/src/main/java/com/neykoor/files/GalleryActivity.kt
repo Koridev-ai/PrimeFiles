@@ -31,6 +31,7 @@ class GalleryActivity : BaseActivity() {
     private class Media(val name: String, val path: String)
 
     companion object {
+        private const val DETAIL_SIDE = 4096
         private var queue: List<String> = emptyList()
 
         fun isMedia(name: String): Boolean =
@@ -122,7 +123,12 @@ class GalleryActivity : BaseActivity() {
             index += it
             bind()
         }
-        pager.onTap = { tap() }
+        pager.onTap = { x, y -> tap(x, y) }
+        pager.canZoom = {
+            val item = media.getOrNull(index)
+            item != null && FileOps.kindOfName(item.name) == Kind.IMAGE && loaded[index] != null
+        }
+        pager.onZoomStart = { sharpen() }
         stage.addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
         play = ImageView(this)
         play.setImageResource(android.R.drawable.ic_media_play)
@@ -189,6 +195,7 @@ class GalleryActivity : BaseActivity() {
         controls.visibility = if (FileOps.kindOfName(item.name) == Kind.VIDEO) View.VISIBLE else View.GONE
         showDuration()
         showProgress(0)
+        pager.resetZoom()
         loaded.keys.retainAll(setOf(index - 1, index, index + 1))
         pager.pages.forEachIndexed { slot, view ->
             val position = index + slot - 1
@@ -317,12 +324,26 @@ class GalleryActivity : BaseActivity() {
         elapsed.text = time(position)
     }
 
-    private fun tap() {
+    private fun sharpen() {
+        val position = index
+        val requested = revision
+        val file = files[position] ?: return
+        if (loaded[position] is Animatable) return
+        worker.execute {
+            if (position != index) return@execute
+            val drawable = runCatching { decode(file, DETAIL_SIDE, DETAIL_SIDE) }.getOrNull() ?: return@execute
+            runOnUiThread {
+                if (isDestroyed || requested != revision || position != index) return@runOnUiThread
+                pager.pages[1].setImageDrawable(drawable)
+            }
+        }
+    }
+
+    private fun tap(x: Float, y: Float) {
         val item = media.getOrNull(index) ?: return
-        if (FileOps.kindOfName(item.name) != Kind.VIDEO) return
         if (waitingTap) {
             cancelTap()
-            forward()
+            if (FileOps.kindOfName(item.name) == Kind.VIDEO) forward() else pager.toggleZoom(x, y)
         } else {
             waitingTap = true
             handler.postDelayed(singleTap, ViewConfiguration.getDoubleTapTimeout().toLong())
