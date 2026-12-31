@@ -85,7 +85,7 @@ class ZipActivity : BaseActivity() {
         bar.setPadding(dp(8), dp(6), dp(8), dp(6))
         page.addView(bar, params(MATCH, WRAP))
         root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
-        load()
+        unlock(archive, onCancel = { finish() }) { load() }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
