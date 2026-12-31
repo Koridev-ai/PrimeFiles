@@ -9,6 +9,10 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 enum class Glyph(val shape: String) {
+    PLAY("M7 4 L19 12 L7 20 Z"),
+    PAUSE("M8 5 L8 19 M16 5 L16 19"),
+    FULLSCREEN("M4 9 L4 4 L9 4 M15 4 L20 4 L20 9 M20 15 L20 20 L15 20 M9 20 L4 20 L4 15"),
+    EXIT_FULLSCREEN("M9 4 L9 9 L4 9 M20 9 L15 9 L15 4 M15 20 L15 15 L20 15 M4 15 L9 15 L9 20"),
     CLOSE("M6 6 L18 18 M18 6 L6 18"),
     SELECT_ALL("M3 7 L3 3 L7 3 M17 3 L21 3 L21 7 M21 17 L21 21 L17 21 M7 21 L3 21 L3 17 M8 8 L16 8 L16 16 L8 16 Z"),
     COPY("M4 3 L16 3 L16 21 L4 21 Z M16 7 L20 7 L20 19 L16 19 M7 8 L13 8 M7 12 L13 12 M7 16 L13 16"),
