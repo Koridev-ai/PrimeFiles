@@ -3,6 +3,7 @@ package com.neykoor.files
 import net.sf.sevenzipjbinding.ExtractAskMode
 import net.sf.sevenzipjbinding.ExtractOperationResult
 import net.sf.sevenzipjbinding.IArchiveExtractCallback
+import net.sf.sevenzipjbinding.ICryptoGetTextPassword
 import net.sf.sevenzipjbinding.IInArchive
 import net.sf.sevenzipjbinding.ISequentialOutStream
 import net.sf.sevenzipjbinding.PropID
@@ -12,26 +13,64 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
+
+class PasswordException(message: String) : IOException(message)
 
 object RarArchive {
 
-    private const val FAILED = "RAR dañado, dividido en partes o protegido con contraseña"
+    private const val FAILED = "Archivo dañado o dividido en partes"
+    private const val LOCKED = "El archivo tiene contraseña"
+    private const val WRONG = "Contraseña incorrecta o archivo dañado"
 
-    fun handles(file: File): Boolean = file.extension.equals("rar", true)
+    private val passwords = ConcurrentHashMap<String, String>()
+
+    fun setPassword(archive: File, password: String) {
+        passwords[archive.absolutePath] = password
+    }
+
+    fun handles(file: File): Boolean =
+        file.extension.equals("rar", true) ||
+            (file.extension.equals("zip", true) && ZipHeader.isEncrypted(file))
+
+    fun verify(archive: File) {
+        if (!handles(archive)) return
+        open(archive) { opened ->
+            val index = (0 until opened.numberOfItems)
+                .filter { isEncrypted(opened, it) && !entry(opened, it).isDirectory }
+                .minByOrNull { entry(opened, it).size }
+                ?: return@open
+            extract(archive, opened, mapOf(index to archive), { false }, test = true)
+        }
+    }
+
+    private fun isEncrypted(opened: IInArchive, index: Int): Boolean =
+        opened.getProperty(index, PropID.ENCRYPTED) as? Boolean == true
 
     private fun <T> open(archive: File, work: (IInArchive) -> T): T =
         RandomAccessFile(archive, "r").use { source ->
+            val password = passwords[archive.absolutePath]
             val opened = try {
-                SevenZip.openInArchive(null, RandomAccessFileInStream(source))
+                val stream = RandomAccessFileInStream(source)
+                if (password == null) SevenZip.openInArchive(null, stream)
+                else SevenZip.openInArchive(null, stream, password)
             } catch (error: Exception) {
-                throw IOException(FAILED)
+                throw refused(archive, password)
             }
             try {
+                if (opened.numberOfItems == 0 && archive.extension.equals("rar", true)) {
+                    throw refused(archive, password)
+                }
                 work(opened)
             } finally {
                 opened.close()
             }
         }
+
+    private fun refused(archive: File, password: String?): PasswordException {
+        passwords.remove(archive.absolutePath)
+        return PasswordException(if (password == null) LOCKED else WRONG)
+    }
 
     private fun entry(opened: IInArchive, index: Int): ZipItem {
         val path = (opened.getProperty(index, PropID.PATH) as String).replace('\\', '/')
@@ -51,7 +90,7 @@ object RarArchive {
             open(archive) { opened ->
                 val index = (0 until opened.numberOfItems).firstOrNull { entry(opened, it).path == path }
                     ?: throw IOException("No está en el RAR")
-                extract(opened, mapOf(index to partial), { false })
+                extract(archive, opened, mapOf(index to partial), { false })
             }
             if (!partial.renameTo(target)) throw IOException("No se pudo extraer")
         } finally {
@@ -84,21 +123,28 @@ object RarArchive {
                 }
             }
             FileOps.requireSpace(root, needed)
-            extract(opened, targets, cancelled, progress)
+            extract(archive, opened, targets, cancelled, progress)
         }
     }
 
     private fun extract(
+        archive: File,
         opened: IInArchive,
         targets: Map<Int, File>,
         cancelled: () -> Boolean,
-        progress: Progress? = null
+        progress: Progress? = null,
+        test: Boolean = false
     ) {
         if (targets.isEmpty()) return
+        val password = passwords[archive.absolutePath]
+        val locked = targets.keys.any { isEncrypted(opened, it) }
+        if (locked && password == null) throw PasswordException(LOCKED)
         var stream: OutputStream? = null
         var failed = false
 
-        val callback = object : IArchiveExtractCallback {
+        val callback = object : IArchiveExtractCallback, ICryptoGetTextPassword {
+            override fun cryptoGetTextPassword(): String = password.orEmpty()
+
             override fun getStream(index: Int, mode: ExtractAskMode): ISequentialOutStream? {
                 stream?.close()
                 stream = null
@@ -134,13 +180,17 @@ object RarArchive {
         }
 
         try {
-            opened.extract(targets.keys.sorted().toIntArray(), false, callback)
+            opened.extract(targets.keys.sorted().toIntArray(), test, callback)
         } catch (error: Exception) {
             if (cancelled()) throw CancelledException()
+            if (locked) throw refused(archive, password)
             throw IOException(FAILED)
         } finally {
             stream?.close()
         }
-        if (failed) throw IOException(FAILED)
+        if (failed) {
+            if (locked) throw refused(archive, password)
+            throw IOException(FAILED)
+        }
     }
 }
