@@ -176,11 +176,18 @@ class ZipActivity : BaseActivity() {
 
     private fun extract(only: Set<String>?) {
         val parent = archive.parentFile ?: return
-        runTask("Extrayendo", { cancelled -> FileOps.unzip(archive, parent, cancelled, only) }) { target ->
-            toast("Extraído en ${target.name}")
-            setResult(RESULT_OK, Intent().putExtra("folder", target.path))
-            finish()
+        val source = archive
+        startTask("Extrayendo", "extract") { progress, cancelled ->
+            FileOps.unzip(source, parent, cancelled, only, progress)
         }
+    }
+
+    override fun onTaskFinished(job: Tasks.Job) {
+        val target = job.output
+        if (job.tag != "extract" || target == null) return super.onTaskFinished(job)
+        toast("Extraído en ${target.name}")
+        setResult(RESULT_OK, Intent().putExtra("folder", target.path))
+        finish()
     }
 
     private fun runTask(text: String, work: (() -> Boolean) -> File, done: (File) -> Unit) {
