@@ -10,8 +10,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.View
 import android.view.WindowInsets
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -91,6 +93,40 @@ open class BaseActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
         }
         watchTasks()
+    }
+
+    protected fun unlock(
+        archive: File,
+        retry: Boolean = false,
+        onCancel: () -> Unit = {},
+        proceed: () -> Unit
+    ) {
+        Thread {
+            val locked = runCatching { RarArchive.verify(archive) }.exceptionOrNull() is PasswordException
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (locked) askPassword(archive, retry, onCancel, proceed) else proceed()
+            }
+        }.start()
+    }
+
+    private fun askPassword(archive: File, retry: Boolean, onCancel: () -> Unit, proceed: () -> Unit) {
+        val input = EditText(this)
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        input.hint = "Contraseña"
+        val content = column()
+        content.setPadding(dp(20), dp(8), dp(20), 0)
+        content.addView(input, params(MATCH, WRAP))
+        AlertDialog.Builder(this)
+            .setTitle(if (retry) "Contraseña incorrecta" else "Archivo con contraseña")
+            .setView(content)
+            .setPositiveButton("Abrir") { _, _ ->
+                RarArchive.setPassword(archive, input.text.toString())
+                unlock(archive, true, onCancel, proceed)
+            }
+            .setNegativeButton("Cancelar") { _, _ -> onCancel() }
+            .setOnCancelListener { onCancel() }
+            .show()
     }
 
     protected open fun onTaskFinished(job: Tasks.Job) {
