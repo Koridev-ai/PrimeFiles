@@ -91,6 +91,25 @@ object FileOps {
         return found
     }
 
+    fun newestFirst(files: List<File>): List<File> =
+        files.map { it to it.lastModified() }.sortedByDescending { it.second }.map { it.first }
+
+    fun rename(file: File, name: String): Boolean {
+        if (!isValidName(name)) return false
+        if (name == file.name) return true
+        val parent = file.parentFile ?: return false
+        val target = File(parent, name)
+        if (!name.equals(file.name, ignoreCase = true)) {
+            return !target.exists() && file.renameTo(target)
+        }
+        if (parent.list()?.contains(name) == true) return false
+        val temporary = unique(parent, "${file.name}.renombrando")
+        if (!file.renameTo(temporary)) return false
+        if (temporary.renameTo(target)) return true
+        temporary.renameTo(file)
+        return false
+    }
+
     fun sizeOf(file: File): Long = when {
         isLink(file) -> 0L
         file.isDirectory -> file.listFiles()?.sumOf { sizeOf(it) } ?: 0L
