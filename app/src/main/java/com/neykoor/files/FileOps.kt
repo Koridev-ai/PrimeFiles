@@ -152,6 +152,13 @@ object FileOps {
         if (!file.delete()) throw IOException("No se pudo eliminar ${file.name}")
     }
 
+    fun requireSpace(dir: File, bytes: Long) {
+        val free = dir.usableSpace
+        if (bytes > free) {
+            throw IOException("Espacio insuficiente: faltan ${readableSize(bytes - free)}")
+        }
+    }
+
     fun conflicts(sources: List<File>, targetDir: File): List<File> {
         val destination = targetDir.canonicalFile
         return sources.filter {
@@ -217,6 +224,7 @@ object FileOps {
             }
             if (!source.isDirectory && !existing.isDirectory) {
                 if (!source.renameTo(existing)) {
+                    requireSpace(targetDir, sizeOf(source))
                     replace(source, existing, progress, cancelled)
                     delete(source)
                 }
@@ -225,6 +233,7 @@ object FileOps {
         }
         val target = unique(targetDir, source.name)
         if (source.renameTo(target)) return target
+        requireSpace(targetDir, sizeOf(source))
         val copied = copy(source, targetDir, Conflict.KEEP, progress, cancelled)
         delete(source)
         return copied
@@ -382,7 +391,9 @@ object FileOps {
                 val wanted = zip.entries().toList().filter { entry ->
                     only == null || only.any { entry.name == it || (it.endsWith("/") && entry.name.startsWith(it)) }
                 }
-                progress?.total = wanted.sumOf { it.size.coerceAtLeast(0L) }
+                val needed = wanted.sumOf { it.size.coerceAtLeast(0L) }
+                requireSpace(root, needed)
+                progress?.total = needed
                 for (entry in wanted) {
                     if (cancelled()) throw CancelledException()
                     val output = File(root, entry.name)
