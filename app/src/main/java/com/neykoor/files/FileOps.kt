@@ -26,7 +26,7 @@ enum class Sort(val label: String) { NAME("Nombre"), DATE("Fecha"), SIZE("Tamañ
 object FileOps {
 
     private val images = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic")
-    private val videos = setOf("mp4", "mkv", "webm", "avi", "mov", "3gp")
+    private val videos = setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v")
     private val audios = setOf("mp3", "m4a", "ogg", "opus", "wav", "flac", "aac", "amr")
     private val documents = setOf(
         "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "json", "xml",
