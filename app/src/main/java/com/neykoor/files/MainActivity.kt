@@ -611,13 +611,33 @@ class MainActivity : BaseActivity() {
 
     private fun paste() {
         val target = folder ?: return
-        val sources = clipboard
-        val move = cutting
-        runTask(if (move) "Moviendo" else "Copiando", { cancelled ->
-            sources.forEach {
-                if (move) FileOps.move(it, target, cancelled) else FileOps.copy(it, target, cancelled)
+        transfer(clipboard, target, cutting, "paste")
+    }
+
+    private fun transfer(sources: List<File>, target: File, move: Boolean, tag: String) {
+        resolveConflicts(sources, target) { conflict ->
+            startTask(if (move) "Moviendo" else "Copiando", tag) { progress, cancelled ->
+                progress.total = sources.sumOf { FileOps.sizeOf(it) }
+                sources.forEach {
+                    if (move) FileOps.move(it, target, conflict, progress, cancelled)
+                    else FileOps.copy(it, target, conflict, progress, cancelled)
+                }
+                null
             }
-        }) { clipboard = emptyList() }
+        }
+    }
+
+    private fun resolveConflicts(sources: List<File>, target: File, proceed: (Conflict) -> Unit) {
+        val clashes = FileOps.conflicts(sources, target)
+        if (clashes.isEmpty()) return proceed(Conflict.KEEP)
+        val title = if (clashes.size == 1) "«${clashes[0].name}» ya existe"
+        else "${clashes.size} elementos ya existen"
+        val choices = arrayOf("Reemplazar", "Omitir", "Conservar ambos")
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(choices) { _, which -> proceed(Conflict.values()[which]) }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun confirmDelete() {
@@ -627,37 +647,24 @@ class MainActivity : BaseActivity() {
             .setMessage("Se borrarán definitivamente. No hay papelera.")
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Eliminar") { _, _ ->
-                runTask("Eliminando", { cancelled -> targets.forEach { FileOps.delete(it, cancelled) } }) {
-                    adapter.selected.clear()
+                startTask("Eliminando", "delete") { progress, cancelled ->
+                    targets.forEach {
+                        progress.current = it.name
+                        FileOps.delete(it, cancelled)
+                    }
+                    null
                 }
             }
             .show()
     }
 
-    private fun runTask(title: String, work: (() -> Boolean) -> Unit, done: () -> Unit) {
-        val cancelled = AtomicBoolean(false)
-        val spinner = ProgressBar(this)
-        spinner.setPadding(dp(16), dp(16), dp(16), dp(16))
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(spinner)
-            .setCancelable(false)
-            .setNegativeButton("Cancelar") { _, _ -> cancelled.set(true) }
-            .show()
-        worker.execute {
-            val error = runCatching { work { cancelled.get() } }.exceptionOrNull()
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                dialog.dismiss()
-                if (error == null) {
-                    done()
-                    toast("Listo")
-                } else {
-                    toast(error.message ?: "No se pudo completar")
-                }
-                render()
-            }
+    override fun onTaskFinished(job: Tasks.Job) {
+        if (job.error == null) {
+            if (job.tag == "paste") clipboard = emptyList()
+            adapter.selected.clear()
         }
+        super.onTaskFinished(job)
+        render()
     }
 
     private fun chooseDestination(sources: List<File>) {
@@ -715,9 +722,7 @@ class MainActivity : BaseActivity() {
     }
 
     private fun moveTo(sources: List<File>, target: File) {
-        runTask("Moviendo", { cancelled -> sources.forEach { FileOps.move(it, target, cancelled) } }) {
-            adapter.selected.clear()
-        }
+        transfer(sources, target, true, "move")
     }
 
     private fun selectAll() {
@@ -913,16 +918,19 @@ class MainActivity : BaseActivity() {
                 return@prompt
             }
             val target = FileOps.unique(parent, "${name.removeSuffix(".zip")}.zip")
-            runTask("Comprimiendo", { cancelled -> FileOps.zip(sources, target, cancelled) }) {
-                adapter.selected.clear()
+            startTask("Comprimiendo", "zip") { progress, cancelled ->
+                progress.total = sources.sumOf { FileOps.sizeOf(it) }
+                FileOps.zip(sources, target, progress, cancelled)
+                null
             }
         }
     }
 
     private fun extract(archive: File) {
         val parent = archive.parentFile ?: return
-        runTask("Extrayendo", { cancelled -> FileOps.unzip(archive, parent, cancelled) }) {
-            adapter.selected.clear()
+        startTask("Extrayendo", "unzip") { progress, cancelled ->
+            FileOps.unzip(archive, parent, cancelled, progress = progress)
+            null
         }
     }
 
