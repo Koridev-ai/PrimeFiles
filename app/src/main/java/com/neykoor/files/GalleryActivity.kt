@@ -1,6 +1,7 @@
 package com.neykoor.files
 
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -102,14 +103,11 @@ class GalleryActivity : BaseActivity() {
         texts.addView(title)
         texts.addView(counter)
         toolbar.addView(texts, params(0, WRAP, 1f))
+        toolbar.addView(glyphButton(Glyph.SHARE, "Compartir") { share() })
         if (archive == null) {
-            val remove = textAction("Eliminar") { confirmDelete() }
-            remove.setPadding(dp(10), dp(14), dp(10), dp(14))
-            toolbar.addView(remove)
+            toolbar.addView(glyphButton(Glyph.DELETE, "Eliminar") { confirmDelete() })
         }
-        val open = textAction("Abrir con") { openOutside() }
-        open.setPadding(dp(10), dp(14), dp(10), dp(14))
-        toolbar.addView(open)
+        toolbar.addView(glyphButton(Glyph.OPEN, "Abrir con") { openOutside() })
         page.addView(toolbar)
 
         val stage = FrameLayout(this)
@@ -473,6 +471,24 @@ class GalleryActivity : BaseActivity() {
         if (position < index) index--
         index = index.coerceIn(0, media.lastIndex)
         bind()
+    }
+
+    private fun glyphButton(glyph: Glyph, description: String, action: () -> Unit): ImageView {
+        val button = iconButton(R.drawable.ic_more, description) { action() }
+        button.imageTintList = null
+        button.setImageDrawable(GlyphDrawable(glyph, getColor(R.color.text)))
+        return button
+    }
+
+    private fun share() {
+        val file = files[index] ?: return
+        val uri = FileShareProvider.uriFor(this, file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType(FileShareProvider.mimeOf(file))
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri("", uri)
+        startActivity(Intent.createChooser(send, "Compartir"))
     }
 
     private fun openOutside() {
