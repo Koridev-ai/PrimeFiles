@@ -4,6 +4,8 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Color
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
@@ -18,6 +20,8 @@ import android.os.Looper
 import android.view.ViewConfiguration
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -33,6 +37,7 @@ class GalleryActivity : BaseActivity() {
 
     companion object {
         private const val DETAIL_SIDE = 4096
+        private const val SKIP_MILLIS = 5000
         private var queue: List<String> = emptyList()
 
         fun isMedia(name: String): Boolean =
@@ -69,7 +74,7 @@ class GalleryActivity : BaseActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val singleTap = Runnable {
         waitingTap = false
-        toggleVideo()
+        if (fullscreen) toggleControls() else toggleVideo()
     }
     private val progress = object : Runnable {
         override fun run() {
@@ -86,6 +91,15 @@ class GalleryActivity : BaseActivity() {
     private lateinit var title: TextView
     private lateinit var counter: TextView
     private lateinit var play: ImageView
+    private lateinit var topBar: LinearLayout
+    private lateinit var pauseButton: ImageView
+    private lateinit var fullButton: ImageView
+    private lateinit var skipHint: TextView
+    private var fullscreen = false
+    private val hideControls = Runnable {
+        if (fullscreen && !seeking && video?.isPlaying == true) controls.visibility = View.GONE
+    }
+    private val hideHint = Runnable { skipHint.visibility = View.GONE }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,6 +122,7 @@ class GalleryActivity : BaseActivity() {
             toolbar.addView(glyphButton(Glyph.DELETE, "Eliminar") { confirmDelete() })
         }
         toolbar.addView(glyphButton(Glyph.OPEN, "Abrir con") { openOutside() })
+        topBar = toolbar
         page.addView(toolbar)
 
         val stage = FrameLayout(this)
@@ -135,6 +150,12 @@ class GalleryActivity : BaseActivity() {
         val center = FrameLayout.LayoutParams(dp(72), dp(72))
         center.gravity = Gravity.CENTER
         stage.addView(play, center)
+        skipHint = label("", 16f, R.color.text, true)
+        skipHint.setTextColor(Color.WHITE)
+        skipHint.background = rounded(0x99000000.toInt(), 20)
+        skipHint.setPadding(dp(16), dp(10), dp(16), dp(10))
+        skipHint.visibility = View.GONE
+        stage.addView(skipHint, FrameLayout.LayoutParams(WRAP, WRAP))
         page.addView(stage, params(MATCH, 0, 1f))
         page.addView(videoControls(), params(MATCH, WRAP))
         root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -187,6 +208,7 @@ class GalleryActivity : BaseActivity() {
     private fun bind() {
         if (media.isEmpty()) return
         val item = media[index]
+        if (FileOps.kindOfName(item.name) != Kind.VIDEO) setFullscreen(false)
         title.text = item.name
         counter.text = "${index + 1} / ${media.size}"
         play.visibility = if (FileOps.kindOfName(item.name) == Kind.VIDEO) View.VISIBLE else View.GONE
@@ -266,7 +288,7 @@ class GalleryActivity : BaseActivity() {
 
     private fun videoControls(): View {
         controls = row()
-        controls.setPadding(dp(14), dp(10), dp(14), dp(14))
+        controls.setPadding(dp(6), dp(6), dp(6), dp(10))
         elapsed = label("0:00", 12f, R.color.muted)
         total = label("0:00", 12f, R.color.muted)
         seekBar = SeekBar(this)
@@ -277,16 +299,25 @@ class GalleryActivity : BaseActivity() {
 
             override fun onStartTrackingTouch(bar: SeekBar) {
                 seeking = true
+                handler.removeCallbacks(hideControls)
             }
 
             override fun onStopTrackingTouch(bar: SeekBar) {
                 seeking = false
                 seekTo(bar.progress)
+                scheduleHide()
             }
         })
+        pauseButton = glyphButton(Glyph.PLAY, "Reproducir") {
+            toggleVideo()
+            scheduleHide()
+        }
+        fullButton = glyphButton(Glyph.FULLSCREEN, "Pantalla completa") { setFullscreen(!fullscreen) }
+        controls.addView(pauseButton)
         controls.addView(elapsed)
         controls.addView(seekBar, params(0, WRAP, 1f))
         controls.addView(total)
+        controls.addView(fullButton)
         controls.visibility = View.GONE
         return controls
     }
@@ -339,9 +370,10 @@ class GalleryActivity : BaseActivity() {
 
     private fun tap(x: Float, y: Float) {
         val item = media.getOrNull(index) ?: return
+        val isVideo = FileOps.kindOfName(item.name) == Kind.VIDEO
         if (waitingTap) {
             cancelTap()
-            if (FileOps.kindOfName(item.name) == Kind.VIDEO) forward() else pager.toggleZoom(x, y)
+            if (isVideo) skip(x < pager.width / 2) else pager.toggleZoom(x, y)
         } else {
             waitingTap = true
             handler.postDelayed(singleTap, ViewConfiguration.getDoubleTapTimeout().toLong())
@@ -353,11 +385,91 @@ class GalleryActivity : BaseActivity() {
         waitingTap = false
     }
 
-    private fun forward() {
+    private fun skip(back: Boolean) {
         val current = video?.currentPosition ?: 0
-        val target = current + 5000
         val duration = durations[index] ?: 0
-        seekTo(if (duration > 0) minOf(target, duration) else target)
+        val target = if (back) maxOf(0, current - SKIP_MILLIS)
+        else if (duration > 0) minOf(current + SKIP_MILLIS, duration)
+        else current + SKIP_MILLIS
+        seekTo(target)
+        showSkip(back)
+        scheduleHide()
+    }
+
+    private fun showSkip(back: Boolean) {
+        handler.removeCallbacks(hideHint)
+        skipHint.text = if (back) "−5 s" else "+5 s"
+        val layout = skipHint.layoutParams as FrameLayout.LayoutParams
+        layout.gravity = Gravity.CENTER_VERTICAL or (if (back) Gravity.LEFT else Gravity.RIGHT)
+        layout.setMargins(dp(32), 0, dp(32), 0)
+        skipHint.layoutParams = layout
+        skipHint.visibility = View.VISIBLE
+        skipHint.bringToFront()
+        handler.postDelayed(hideHint, 600)
+    }
+
+    private fun showPlaying(playing: Boolean) {
+        pauseButton.setImageDrawable(
+            GlyphDrawable(if (playing) Glyph.PAUSE else Glyph.PLAY, getColor(R.color.text))
+        )
+        pauseButton.contentDescription = if (playing) "Pausar" else "Reproducir"
+    }
+
+    private fun scheduleHide() {
+        handler.removeCallbacks(hideControls)
+        if (fullscreen) handler.postDelayed(hideControls, 3000)
+    }
+
+    private fun toggleControls() {
+        if (controls.visibility == View.VISIBLE) {
+            handler.removeCallbacks(hideControls)
+            controls.visibility = View.GONE
+        } else {
+            controls.visibility = View.VISIBLE
+            scheduleHide()
+        }
+    }
+
+    private fun setFullscreen(enabled: Boolean) {
+        if (fullscreen == enabled) return
+        fullscreen = enabled
+        topBar.visibility = if (enabled) View.GONE else View.VISIBLE
+        root.setBackgroundColor(if (enabled) Color.BLACK else getColor(R.color.bg))
+        controls.setBackgroundColor(getColor(R.color.bg))
+        fullButton.setImageDrawable(
+            GlyphDrawable(if (enabled) Glyph.EXIT_FULLSCREEN else Glyph.FULLSCREEN, getColor(R.color.text))
+        )
+        fullButton.contentDescription = if (enabled) "Salir de pantalla completa" else "Pantalla completa"
+        val ready = player
+        val wide = ready != null && ready.videoWidth > ready.videoHeight
+        requestedOrientation = if (enabled && wide) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        setSystemBars(!enabled)
+        val current = media.getOrNull(index)
+        if (current != null && FileOps.kindOfName(current.name) == Kind.VIDEO) controls.visibility = View.VISIBLE
+        scheduleHide()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSystemBars(visible: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val controller = window.insetsController ?: return
+            if (visible) {
+                controller.show(WindowInsets.Type.systemBars())
+            } else {
+                controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsets.Type.systemBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = if (visible) 0 else
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onBackPressed() {
+        if (fullscreen) setFullscreen(false) else super.onBackPressed()
     }
 
     private fun seekTo(position: Int) {
@@ -378,9 +490,11 @@ class GalleryActivity : BaseActivity() {
             if (playing.isPlaying) {
                 playing.pause()
                 play.visibility = View.VISIBLE
+                showPlaying(false)
             } else {
                 playing.start()
                 play.visibility = View.GONE
+                showPlaying(true)
             }
             return
         }
@@ -399,6 +513,8 @@ class GalleryActivity : BaseActivity() {
         view.setOnCompletionListener {
             showProgress(seekBar.max)
             play.visibility = View.VISIBLE
+            showPlaying(false)
+            controls.visibility = View.VISIBLE
         }
         view.setOnErrorListener { _, _, _ ->
             stopVideo()
@@ -406,8 +522,10 @@ class GalleryActivity : BaseActivity() {
             true
         }
         view.setVideoPath(file.path)
+        view.keepScreenOn = true
         view.start()
         play.visibility = View.GONE
+        showPlaying(true)
         handler.post(progress)
     }
 
@@ -420,6 +538,7 @@ class GalleryActivity : BaseActivity() {
         player = null
         showProgress(0)
         play.visibility = View.VISIBLE
+        showPlaying(false)
     }
 
     private fun confirmDelete() {
