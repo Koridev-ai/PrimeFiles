@@ -51,7 +51,7 @@ object RarArchive {
             open(archive) { opened ->
                 val index = (0 until opened.numberOfItems).firstOrNull { entry(opened, it).path == path }
                     ?: throw IOException("No está en el RAR")
-                extract(opened, mapOf(index to partial)) { false }
+                extract(opened, mapOf(index to partial), { false })
             }
             if (!partial.renameTo(target)) throw IOException("No se pudo extraer")
         } finally {
@@ -59,7 +59,13 @@ object RarArchive {
         }
     }
 
-    fun extractAll(archive: File, root: File, cancelled: () -> Boolean, only: Set<String>?) {
+    fun extractAll(
+        archive: File,
+        root: File,
+        cancelled: () -> Boolean,
+        only: Set<String>?,
+        progress: Progress? = null
+    ) {
         open(archive) { opened ->
             val targets = LinkedHashMap<Int, File>()
             for (index in 0 until opened.numberOfItems) {
@@ -71,11 +77,16 @@ object RarArchive {
                 if (!FileOps.isInside(output, root)) throw IOException("El RAR contiene rutas no seguras")
                 if (item.isDirectory) output.mkdirs() else targets[index] = output
             }
-            extract(opened, targets, cancelled)
+            extract(opened, targets, cancelled, progress)
         }
     }
 
-    private fun extract(opened: IInArchive, targets: Map<Int, File>, cancelled: () -> Boolean) {
+    private fun extract(
+        opened: IInArchive,
+        targets: Map<Int, File>,
+        cancelled: () -> Boolean,
+        progress: Progress? = null
+    ) {
         if (targets.isEmpty()) return
         var stream: OutputStream? = null
         var failed = false
@@ -88,6 +99,7 @@ object RarArchive {
                 if (mode != ExtractAskMode.EXTRACT) return null
                 val target = targets[index] ?: return null
                 target.parentFile?.mkdirs()
+                progress?.current = target.name
                 val output = target.outputStream()
                 stream = output
                 return ISequentialOutStream { data ->
@@ -105,9 +117,13 @@ object RarArchive {
                 if (result != ExtractOperationResult.OK) failed = true
             }
 
-            override fun setTotal(total: Long) = Unit
+            override fun setTotal(total: Long) {
+                progress?.total = total
+            }
 
-            override fun setCompleted(completed: Long) = Unit
+            override fun setCompleted(completed: Long) {
+                progress?.done = completed
+            }
         }
 
         try {
