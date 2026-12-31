@@ -120,6 +120,60 @@ class FileOpsTest {
         assertEquals(1L, target.length())
     }
 
+    private fun pair(): Pair<File, File> {
+        val from = temp.newFolder("origen")
+        val to = temp.newFolder("destino")
+        File(from, "a.txt").writeText("nuevo")
+        File(to, "a.txt").writeText("viejo")
+        return File(from, "a.txt") to to
+    }
+
+    @Test
+    fun replaceOverwritesFile() {
+        val (source, target) = pair()
+        FileOps.copy(source, target, Conflict.REPLACE)
+        assertEquals("nuevo", File(target, "a.txt").readText())
+        assertEquals(listOf("a.txt"), target.list()?.toList())
+        assertTrue(source.exists())
+    }
+
+    @Test
+    fun skipKeepsBothUntouched() {
+        val (source, target) = pair()
+        FileOps.move(source, target, Conflict.SKIP)
+        assertEquals("viejo", File(target, "a.txt").readText())
+        assertEquals("nuevo", source.readText())
+    }
+
+    @Test
+    fun cancelledReplaceKeepsOldFile() {
+        val (source, target) = pair()
+        assertThrows(CancelledException::class.java) {
+            FileOps.copy(source, target, Conflict.REPLACE) { true }
+        }
+        assertEquals("viejo", File(target, "a.txt").readText())
+        assertEquals(listOf("a.txt"), target.list()?.toList())
+    }
+
+    @Test
+    fun replaceMergesFoldersWhenMoving() {
+        val source = File(temp.newFolder("origen"), "d").apply { mkdir() }
+        File(source, "a.txt").writeText("nuevo")
+        val target = temp.newFolder("destino")
+        val existing = File(target, "d").apply { mkdir() }
+        File(existing, "a.txt").writeText("viejo")
+        File(existing, "b.txt").writeText("otro")
+        FileOps.move(source, target, Conflict.REPLACE)
+        assertEquals("nuevo", File(existing, "a.txt").readText())
+        assertEquals("otro", File(existing, "b.txt").readText())
+        assertFalse(source.exists())
+    }
+
+    @Test
+    fun rejectsWhenSpaceIsNotEnough() {
+        assertThrows(IOException::class.java) { FileOps.requireSpace(temp.root, Long.MAX_VALUE) }
+    }
+
     @Test
     fun comparesVersions() {
         assertTrue(Updater.isNewer("1.0.10", "1.0.9"))
